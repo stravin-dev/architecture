@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-11-27
-- **Scope:** Bounded nested organization hierarchy (`auth.organizations`), materialized ancestor paths, monotonic-only RBAC inheritance, cross-cutting team overlays (`auth.team_role_bindings`), immutable Core `(root_tenant_id, repo_id)` addressing, `stravin-edge` Valkey route-map resolution, `/-/` URL disambiguation, redirect aliases, and UI permission provenance across **Stravin Auth**, **Stravin Core**, **Stravin Review**, **Stravin Index**, **Stravin Gate**, **Stravin Notify**, and **Stravin Web**.
+- **Scope:** Bounded nested organization hierarchy (`auth.organizations`), materialized ancestor paths, shared sibling namespace invariant across orgs and repositories, monotonic-only RBAC inheritance, cross-cutting team overlays (`auth.team_role_bindings`), immutable Core `(root_tenant_id, repo_id)` addressing, `stravin-edge` Valkey route-map resolution, canonical bare URLs (`GET /api/v1/resolve`), `/-/` URL disambiguation, redirect aliases, and UI permission provenance across **Stravin Auth**, **Stravin Core**, **Stravin Review**, **Stravin Index**, **Stravin Gate**, **Stravin Notify**, and **Stravin Web**.
 
 ## Context
 
@@ -14,7 +14,7 @@
 
 ## Decision
 
-We adopt **Bounded Nested Organizations + Monotonic-Only Role Inheritance + Cross-Cutting Team Overlays (`auth.team_role_bindings`) + Immutable Core IDs + `/-/` URL Disambiguation**.
+We adopt **Bounded Nested Organizations + Shared Sibling Namespace + Monotonic-Only Role Inheritance + Cross-Cutting Team Overlays (`auth.team_role_bindings`) + Immutable Core IDs + Canonical Bare URLs & `/-/` Disambiguation**.
 
 - **Nested Organizations** model repository hierarchy and inherited administration.
 - **Teams (`auth.org_teams`)** model cross-cutting people overlays that grant targeted roles across organization boundaries.
@@ -22,7 +22,7 @@ We adopt **Bounded Nested Organizations + Monotonic-Only Role Inheritance + Cros
 ```mermaid
 flowchart TD
     subgraph ClientSurface["Web & Git Clients"]
-        WebClient["Web Browser / API Client\n(/{org_path}/{repo}/-/pulls,\n/{org_path}/-/settings)"]
+        WebClient["Web Browser / API Client\n(/{org_path}, /{org_path}/{repo}/-/pulls,\n/{org_path}/-/settings)"]
         GitClient["Git Smart HTTP / SSH Client\n(/{org_path}/{repo}.git)"]
     end
 
@@ -43,7 +43,7 @@ flowchart TD
     subgraph DataPlane["Hot Path & Product Services"]
         Edge["stravin-edge\nFail-Closed Bounded Path Parser\nValkey Route Lookup"]
         Core["Stravin Core (stravin-node)\nImmutable (root_tenant_id, repo_id)\nULID / UUIDv7 Storage Keys\n(Zero S3 / DynamoDB / NVMe Migration)"]
-        WebBFF["stravin-web BFF & SPA\n/-/ Route Disambiguation\nRedirect Resolution & Provenance Badges"]
+        WebBFF["stravin-web BFF & SPA\nBare Path Resolver (/api/v1/resolve)\n/-/ Disambiguation & Provenance Badges"]
     end
 
     WebClient --> WebBFF
@@ -84,6 +84,11 @@ flowchart TD
 3. **Sub-Organization Delete Cascade:**
     - Deleting a sub-organization follows the double-verification guard in [Platform Products ⟷ Stravin Auth](../interfaces/platform-auth.md) (`confirm_org_path == org.full_path` + fresh re-authentication).
     - Within Postgres, `stravin-auth` atomically marks the target sub-organization and all descendant organizations (`org.id = ANY(ancestor_ids)`) deleted, revokes all memberships, team bindings, and pending invitations across that subtree, and publishes `stravin.auth.<tenant_id>.org.deleted` carrying the full deleted organization ID set so downstream services (`stravin-core`, `stravin-review`, `stravin-index`, `stravin-webhooks`, `stravin-notify`, `stravin-edge`) cascade repository deletion and evict cached routes.
+4. **Shared Sibling Namespace Invariant (Orgs & Repositories):**
+    - Under any parent organization, `auth.organizations.full_path` and `review.repositories.(owner_slug, name)` share a single sibling namespace: a repository and a sibling sub-organization MUST NOT share the same name under the same parent (for example, `acme/eng` cannot exist as both a sub-organization and a repository).
+    - **Fail-Closed Cross-Service Enforcement:**
+        - `stravin-review`: On `CreateRepository` (and future repository rename/move), `stravin-review` queries `stravin-auth` to confirm no organization exists at `{owner_slug}/{name}`, returning `409 Conflict` on collision and failing closed if the check cannot be completed.
+        - `stravin-auth`: On `CreateOrganization` and `MoveOrganization` (checking both the moved organization and every moved descendant `full_path`), `stravin-auth` queries `stravin-review` to confirm no repository exists at any target path, returning `409 Conflict` on collision and failing closed if the check cannot be completed.
 
 ### 2. Monotonic-Only Role Inheritance
 
@@ -136,12 +141,16 @@ Mutable hierarchy paths MUST NEVER leak into `stravin-core` storage keys:
     - `stravin-edge` resolves validated `full_path` (+ `repo_slug`) to `(root_tenant_id, repo_id, canonical_path)` via a Valkey route cache (`edge:route:{tenant_hint}:{full_path}/{repo}`), populating on cold miss from `stravin-auth` / `stravin-review`.
     - `stravin-edge` subscribes to `STRAVIN_AUTH` lifecycle events (`org.renamed`, `org.moved`, `org.deleted`, `repo.renamed`, `repo.moved`, `repo.deleted`) to eagerly evict affected route keys within seconds.
 
-### 5. URL Disambiguation (`/-/`) & Redirect Aliases
+### 5. Canonical Bare URLs, `/-/` Disambiguation & Redirect Aliases
 
-With arbitrary nested paths (`/{org_path}` and `/{org_path}/{repo}`), flat resource routes like `/acme/eng/settings` become ambiguous between a repository named `settings` under `acme/eng` and the settings page of `acme/eng`.
+With arbitrary nested paths (`/{org_path}` and `/{org_path}/{repo}`), two routing ambiguities must be solved: distinguishing a sub-organization from a sibling repository on bare paths, and distinguishing platform resource routes (like `/acme/eng/settings`) from a repository named `settings`.
 
+- **Canonical Bare URLs via BFF Resolution (No `/o/` Prefix):**
+    - Because the shared sibling namespace invariant prevents repository/sub-organization collisions under any parent, every bare multi-segment path (2–5 segments without `/-/`) resolves unambiguously to **at most one** entity—either an organization (`/{org_path}`) or a repository (`/{org_path}/{repo}`), never both.
+    - Nested organizations therefore use canonical bare `/{org_path}` URLs everywhere, eliminating the need for an `/o/` URL prefix.
+    - Because a stateless SPA router cannot tell from segment count alone whether a bare path such as `/acme/eng` is a sub-organization or a repository, `stravin-web` resolves bare multi-segment paths through the BFF resolver endpoint `GET /api/v1/resolve?path=...`. The BFF checks organizations (including redirect aliases) and repositories and returns the resolved target (`org` or `repo`, plus any redirect canonical path).
 - **Reserved `/-/` Route Separator:**
-    - All platform resource sub-routes sit behind the reserved `/-/` segment:
+    - All platform resource sub-routes sit behind the reserved `/-/` segment and remain directly routable without BFF path-type disambiguation:
         - Organization routes: `/{org_path}/-/settings`, `/{org_path}/-/people`, `/{org_path}/-/teams`, `/{org_path}/-/suborgs`, `/{org_path}/-/new`.
         - Repository routes: `/{org_path}/{repo}/-/pulls`, `/{org_path}/{repo}/-/issues`, `/{org_path}/{repo}/-/actions`, `/{org_path}/{repo}/-/tree/{ref}/{path}`, `/{org_path}/{repo}/-/blob/{ref}/{path}`, `/{org_path}/{repo}/-/settings`.
     - The literal slug `-` is reserved and rejected for organization and repository names so `/-/` is globally unambiguous at any nesting depth.
@@ -161,6 +170,7 @@ With arbitrary nested paths (`/{org_path}` and `/{org_path}/{repo}`), flat resou
 | **Allow child deny / downgrade overrides** | Let a sub-org or repo subtract permissions inherited from a parent org. | Breaks single-query `MAX(role)` evaluation, complicates auditing ("why can't this org owner see this repo?"), and encourages fragile exception sprawl instead of clean sub-org boundaries. |
 | **Key `stravin-core` storage by mutable `full_path`** | Store DynamoDB partition keys and S3 prefixes using `acme/eng/payments/repo`. | Turns every sub-org rename or move into a multi-gigabyte S3/DynamoDB/NVMe data migration with downtime or split-brain risk. |
 | **Prefix-reserved web routes without `/-/`** | Maintain a blocklist of reserved repo/org names (`settings`, `pulls`, `teams`, `actions`). | Fragile as new platform features add routes; every new feature risks colliding with existing customer sub-org or repository names. |
+| **Allow sibling repo/sub-org collisions with `/o/` URL prefix** | Let `acme/eng` exist as both a sub-org and a repo, disambiguating org URLs via `/o/acme/eng`. | Leaks routing workarounds into user-facing URLs, creates confusing duplicate names under one parent, and breaks clean bare-path parity; enforcing a shared sibling namespace plus BFF resolution keeps org URLs canonical (`/{org_path}`). |
 
 ## Consequences
 
@@ -169,13 +179,14 @@ With arbitrary nested paths (`/{org_path}` and `/{org_path}/{repo}`), flat resou
 - **Fast, predictable RBAC:** Materialized `ancestor_ids` + monotonic `MAX(role)` evaluates ancestor org roles, target org roles, direct repo bindings, and cross-cutting `team_role_bindings` in one indexed query with zero recursive CTEs.
 - **Zero-migration moves & renames:** Immutable `(root_tenant_id, repo_id)` addressing decouples Core storage completely from org hierarchy mutations.
 - **Clean separation of concerns:** Nested orgs handle repository hierarchy and inherited administration; teams handle cross-cutting overlays (infosec, auditors, SRE) without leaking parent-org access.
-- **Unambiguous URLs & graceful evolution:** `/-/` eliminates route collisions permanently, redirect aliases preserve existing Git remotes and web links, and provenance badges keep effective permissions transparent.
+- **Unambiguous canonical URLs & graceful evolution:** The shared sibling namespace invariant and BFF bare-path resolver eliminate `/o/` org prefixes, `/-/` eliminates resource route collisions permanently, redirect aliases preserve existing Git remotes and web links, and provenance badges keep effective permissions transparent.
 
 ### Negative / Trade-offs
 
 - **Write amplification on sub-org move/rename:** Moving or renaming an org must update `full_path`, `depth`, and `ancestor_ids` for all descendant orgs in one transaction. Bounding depth to `3` (configurable ceiling `4`) keeps subtree sizes small and transactions fast.
+- **Cross-service write-path check:** `CreateRepository`, `CreateOrganization`, and `MoveOrganization` require a synchronous, fail-closed peer check (`stravin-review` <-> `stravin-auth`) to enforce the shared sibling namespace; read paths remain unaffected.
 - **Valkey route cache invalidation dependency:** `stravin-edge` relies on `STRAVIN_AUTH` JetStream invalidation events (backed by bounded cache TTL) to reflect org/repo moves and deletions promptly.
-- **URL migration for existing web routes:** `stravin-web` and API clients adopt the `/-/` separator for resource sub-routes.
+- **URL migration for existing web routes:** `stravin-web` and API clients adopt the `/-/` separator for resource sub-routes and BFF resolution (`GET /api/v1/resolve`) for bare multi-segment paths.
 
 ## Undo / Rollback Path
 
