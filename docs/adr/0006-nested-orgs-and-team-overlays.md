@@ -1,6 +1,6 @@
 # ADR-0006: Bounded Nested Organizations, Monotonic Inheritance, and Cross-Cutting Team Overlays
 
-- **Status:** Proposed
+- **Status:** Accepted (Implemented in `stravin-dev/platform`; `Teams` UI Hidden from Active Org Nav)
 - **Date:** 2026-11-27
 - **Scope:** Bounded nested organization hierarchy (`auth.organizations`), materialized ancestor paths, shared sibling namespace invariant across orgs and repositories, monotonic-only RBAC inheritance, cross-cutting team overlays (`auth.team_role_bindings`), immutable Core `(root_tenant_id, repo_id)` addressing, `stravin-edge` Valkey route-map resolution, canonical bare URLs (`GET /api/v1/resolve`), `/-/` URL disambiguation, redirect aliases, and UI permission provenance across **Stravin Auth**, **Stravin Core**, **Stravin Review**, **Stravin Index**, **Stravin Gate**, **Stravin Notify**, and **Stravin Web**.
 

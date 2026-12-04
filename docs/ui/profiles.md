@@ -6,8 +6,8 @@ Stravin's User and Organization Profile screens provide fast orientation across 
 
 Every Stravin user automatically receives an implicit **Personal Organization** (`is_personal = true`, `slug = username`, sole `owner` = the user). All repositories live inside an organization namespace (`/{owner}/{repo}`):
 
-- **Personal Organization (`is_personal = true`):** Rendered with the **User Profile** layout as a special case—showing bio, avatar, signing key badge, 52-week contribution heatmap, and activity timeline instead of multi-member `People` or `Teams` management tabs. Creating a personal repository places it inside the user's personal organization.
-- **Multi-Member Organization (`is_personal = false`):** Rendered with the **Organization Profile** layout—exposing `People`, `Teams`, `Settings`, email-verified member invitations, and multi-owner RBAC (`read`, `write`, `maintainer`, `admin`, `owner`).
+- **Personal Organization (`is_personal = true`):** Rendered with the **User Profile** layout as a special case—showing bio, avatar (personal organizations mirror the owning user's avatar), signing key badge, 52-week contribution heatmap, and activity timeline instead of multi-member `Organizations` or `People` management tabs. Creating a personal repository places it inside the user's personal organization. Personal organizations are strictly leaf-only (`depth = 0`, no sub-organizations).
+- **Multi-Member Organization (`is_personal = false`):** Rendered with the **Organization Profile** layout—exposing `Overview`, `Organizations` (when `depth < 3`), `Repositories`, `Pull Requests`, `People`, and `Settings`, email-verified member invitations, bounded nested sub-organizations (`depth 0..3`, up to 4 path segments per [ADR-0006](../adr/0006-nested-orgs-and-team-overlays.md)), and multi-owner RBAC (`read`, `write`, `maintainer`, `admin`, `owner`). (`Teams` remains implemented in `stravin-auth` as cross-cutting overlays but is hidden from active org nav for now.)
 
 ## User Profile (`/:username`)
 
@@ -17,25 +17,28 @@ Every Stravin user automatically receives an implicit **Personal Organization** 
 
 - **Left Profile Sidebar (`280px`):** Displays the user's avatar or initials badge, full name, `@handle`, concise bio, profile actions (`Edit profile` / `Keys`), follower and following counts, organization membership (`@stravin-dev`), location, website link, and a `GPG & SSH Commit Signing` indicator backed by `stravin-auth`.
 - **Organizations Card:** Lists public organization memberships (and private memberships visible to the current viewer) with canonical `StravinMark` icons and role badges (`Owner`, `Maintainer`, `Member`).
-- **Context Tab Bar (`Overview | Repositories | Activity`):** Uses the standard 2px Strata Teal active underline so navigation mirrors the repository workspace.
+- **Context Tab Bar (`Overview | Repositories | Activity`, plus `Settings` for self):** Attached to the unified shell top header with a 2px Strata Teal active underline and modifier-click / middle-click support so navigation mirrors the repository workspace.
 - **Pinned Repositories (2x2 Grid):** Highlights up to four flagship repositories with visibility pill, concise summary, primary language dot, license, release/branch ref, and live PR or Run status badge.
 - **52-Week Contribution Heatmap:** Renders daily commit, pull request, review, and Gate merge activity across a 52-week grid using Stravin's Strata Teal / Glacier Mint intensity ramp (`#1B222C` -> `#163F3B` -> `#1C6E66` -> `#2A9D8F` -> `#64C5B9`).
 - **Recent Contribution Activity Timeline:** Lists recent merged PRs (with Gate batch numbers), review approvals, verified pushes, and opened stacked PRs in reverse chronological order.
 
-## Organization Profile (`/:org`)
+## Organization Profile (`/:org` & Nested `/:org/:suborg...`)
 
 ![Stravin Organization Profile mockup](assets/org-profile.png)
 
 ### Key Elements
 
-- **Organization Header Band:** Pairs the organization's `StravinMark` logo card with its display name, `@handle`, Glacier Mint `Verified` badge, single-line description, DNS-verified domain (`stravin.dev`), location, repository/member totals, and primary org actions (`Invite member`, `+ New Repository` for authorized roles).
-- **Organization Tab Bar (`Overview | Repositories | People | Teams | Settings`):** Exposes repository count, member count, team count, and role-gated org settings without secondary dropdown clutter.
-- **Pinned Repositories Strip:** Compact 4-column card row highlighting core organization repositories (`core`, `platform`, `architecture`, `actions`) with version, PR count, or Run status pills.
-- **Filterable Repository List:** Full-width searchable card (`Find a repository...`, `Type`, `Language`, and `Sort` controls) showing visibility, summary, primary language dot, license, last update timestamp, open PR pill, and latest **Stravin Run** status pill (`Run: Passing` or `Run: N active`).
+- **Organization Header Band:** Pairs the organization's avatar (`StravinMark` or custom S3-backed avatar) with its display name, canonical path (`/{org_path}` resolved via `GET /api/v1/resolve` with no `/o/` prefix), Markdown-rendered description (up to 10,000 runes with Write/Preview editing in Settings), location, website link, repository/member totals, and primary org actions (`Invite member`, `+ New Repository` for authorized roles).
+- **Organization Tab Bar (`Overview | Organizations | Repositories | Pull Requests | People | Settings`):** Attached to the unified shell header with modifier-click / middle-click support. The **`Organizations`** tab appears for non-personal organizations at `depth < 3` (supporting bounded nesting `depth 0..3` via `GET /api/v1/orgs/{org}/children`). The `Teams` tab is hidden from active navigation for now.
+- **Overview Sections (Auto-Hidden When Empty):**
+    - **Pinned Repositories Strip:** Compact clickable repository cards highlighting pinned organization repositories (with inline pin/unpin toggle on the `Repositories` list). Hidden automatically when no repositories are pinned.
+    - **Sub-Organizations Section (`SubOrgsListView`):** Repo-style list of child organizations with search bar and **`Show nested`** checkbox (`?recursive=true` on `GET /api/v1/orgs/{org}/children`). Hidden automatically on Overview when the organization has no sub-organizations.
+- **Filterable Repository List (`RepositoriesListView`):** Full-width searchable card (`Find a repository...`, `Type`, `Language`, `Sort`, pin/unpin toggle, and **`Show nested`** checkbox backed by `?recursive=true` on org repository listings) showing visibility, summary, primary language dot, license, last update timestamp, open PR pill, and latest **Stravin Run** status pill.
+- **Org Pull Requests Tab (`OrgPullsTab`):** Aggregates pull requests across the organization with sidebar filter icons.
+- **Redesigned `People` Tab (`PeopleListView`):** Merges active organization members and greyed-out pending email invitations into a single unified list with inline role selectors, permission provenance badges (`Inherited from ...`, `Via team ...`, `Direct`), and resend/revoke invitation actions.
 - **Right Rail (`300px`):**
-    - **People Card:** Member avatar grid with role breakdown (`Owners`, `Maintainers`, `Teams`) and `View all` link.
+    - **People Card:** Member avatar grid with role breakdown (`Owners`, `Maintainers`, `Members`).
     - **Top Languages Card:** Proportional multi-segment language bar and percentage table aggregated across repositories visible to the viewer.
-    - **Verified Domain & Auth Card:** Displays DNS domain verification status and active `stravin-auth` posture (standalone local auth plus optional OIDC/SCIM add-on).
 
 ## Creation & Invitation Flows
 

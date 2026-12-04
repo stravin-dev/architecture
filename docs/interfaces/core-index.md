@@ -8,7 +8,7 @@ This specification defines the contract between **Stravin Core** (bare Git stora
 | :--- | :--- | :--- |
 | **Repository metadata (`default_branch`, `object_format`), refs, commits, trees, blobs** | **Stravin Core** | S3 packfiles, `.midx`/`.graph` aux files, DynamoDB sharding, compaction lifecycle |
 | **Trigram inverted indexes, AST symbol tables, cross-repo reference graphs, indexed-commit watermarks** | **Stravin Index** | Zoekt/trigram shard storage, tree-sitter/LSIF/SCIP parsers, query planner, ranker |
-| **Change notification stream (which refs/commits moved)** | **Stravin Core** (`stravin-hook` in `v1.12.x`; `stravin-relay` in `vNext` / DynamoDB Streams) | Stream shard leases, retry queues, DLQ storage |
+| **Change notification stream (which refs/commits moved)** | **Stravin Core** (`stravin-relay` -> NATS JetStream `STRAVIN_CORE` via DynamoDB Streams) | Stream shard leases, retry queues, DLQ storage |
 | **Tombstone / repository deletion signals** | **Stravin Core** (lifecycle event) -> **Stravin Index** (purge) | Core deletes/archives repo state; Index purges all shards for `(tenant_id, repo_id)` |
 
 ## 2. Interaction Flow

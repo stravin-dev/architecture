@@ -1,9 +1,9 @@
 # Zero-Downtime Deployment
 
-!!! warning "Status: TBD / Planned (Not Yet Built)"
-    Only the **local Docker Compose + Floci development experience** exists today in `stravin-dev/core` (`v1.12.x`). Production **Kubernetes deployment manifests, rollout controllers, and multi-region promotion automation are TBD** (tracked in `stravin-dev/core#71` and future product phases).
+!!! warning "Status: TBD / Planned (Production Kubernetes Not Yet Built)"
+    Local Docker Compose stacks exist today across `stravin-dev/core` (`v1.22.x`), `stravin-dev/platform`, and `stravin-dev/observability`. Production **Kubernetes deployment manifests, rollout controllers, and multi-region promotion automation are TBD** (tracked in `stravin-dev/core#71` and future production phases).
 
-This document defines the deployment strategy for rolling out changes across Stravin Core's five Go daemons (`stravin-ctrl`, `stravin-relay` [`stravin-hook` in `v1.12.x`], `stravin-pack`, `stravin-node`, and `stravin-edge`) and the `vNext` platform foundation services (`Cilium`, `NATS JetStream`, `Temporal`, `stravin-webhooks`, `stravin-auth`, and `stravin-notify`) with zero user-facing downtime.
+This document defines the deployment strategy for rolling out changes across Stravin Core's five Go daemons (`stravin-ctrl`, `stravin-relay`, `stravin-pack`, `stravin-node`, and `stravin-edge`) and the platform foundation services (`Cilium`, `NATS JetStream`, `Temporal`, `stravin-webhooks`, `stravin-auth`, and `stravin-notify`) with zero user-facing downtime.
 
 The approach assumes a **Kubernetes-style orchestration model** (readiness probes, PodDisruptionBudgets, surge/unavailable budgets, graceful `SIGTERM` draining, and percentage-based traffic shifting) while remaining **tool-agnostic**—the exact deployment engine varies by environment, but the ordering, pacing, and compatibility invariants stay the same.
 
@@ -25,7 +25,7 @@ Zero-downtime rollouts rely on four structural prerequisites across every releas
 | Wave | Service | Rollout Pattern | Surge / Unavailable Policy | Graceful Drain & Handoff | Promotion Gate |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **1** | **`stravin-ctrl`** | **Standby-first rolling** | Update standby(s) first, then step down active leader | Leader relinquishes lease cleanly; upgraded standby assumes leadership | Leader election healthy; zero split-brain epoch errors |
-| **2** | **`stravin-relay`** (`stravin-hook` in `v1.12.x`) | **Rolling** | `maxSurge: 1`, `maxUnavailable: 0` | Stop polling new DynamoDB Stream batches, flush in-flight JetStream publishes (`Nats-Msg-Id`), commit stream checkpoint | Stream iterator age stable; zero JetStream publish error spikes (`v1.12.x` `stravin-hook`: no webhook error/DLQ spike) |
+| **2** | **`stravin-relay`** | **Rolling** | `maxSurge: 1`, `maxUnavailable: 0` | Stop polling new DynamoDB Stream batches, flush in-flight JetStream publishes (`Nats-Msg-Id`), commit stream checkpoint | Stream iterator age stable; zero JetStream publish error spikes |
 | **2** | **`stravin-pack`** | **Rolling** | `maxSurge: 1`, `maxUnavailable: 0` (keep total active workers ≤ `M`) | Stop claiming new shard leases, finish active two-phase manifest swap, release lease | Compaction cycles succeeding; no lease-contention or lag spike |
 | **3** | **`stravin-node`** | **Canary → Slow Rolling** | Canary (~5% / 1 pod), then ≤ 10% per step, `maxUnavailable: 0` | Remove from rendezvous ring, drain active `git-upload-pack` / `git-receive-pack` streams | Node p99, error rate, CAS conflicts, Wasm verdicts, and NVMe cache recovery healthy |
 | **4** | **`stravin-edge`** | **Canary → Fast Rolling** | Canary (5–10% traffic), then 25% surge batches, `maxUnavailable: 0` | Fail readiness probe, wait for LB drain, finish active SSH/HTTP Git streams | Edge p99, non-auth 5xx rate, and cross-region write-proxy latency healthy |
@@ -54,11 +54,11 @@ flowchart LR
 2. Trigger graceful leader step-down on the old active pod so an upgraded standby acquires leadership without an unowned gap.
 3. Replace the old leader pod as the new standby.
 
-### Wave 2: `stravin-relay` (`stravin-hook` in `v1.12.x`) and `stravin-pack` (Rolling)
+### Wave 2: `stravin-relay` and `stravin-pack` (Rolling)
 
 Both background workers run in parallel during Wave 2 because neither serves synchronous Git client connections, and both must understand any new DynamoDB `Ref History` or `Pack Manifest` fields before `stravin-node` writes them.
 
-- **`stravin-relay` (`vNext`; `stravin-hook` in `v1.12.x`):** Roll pods with `maxUnavailable: 0`. In `vNext` ([ADR-0001](../adr/0001-platform-transport-events-webhooks.md)), `stravin-relay` is a pure DynamoDB Streams -> NATS JetStream transactional outbox relay (zero Wasm, zero external HTTP webhooks). On `SIGTERM`, each pod stops fetching new DynamoDB Stream batches, flushes in-flight JetStream publishes (protected by server-side `Nats-Msg-Id` deduplication), and writes its final sequence checkpoint (`STREAMS#CHECKPOINT`) so the replacement pod resumes without gaps. *(In Core `v1.12.x`, `stravin-hook` drains in-flight direct HTTP webhooks before committing its checkpoint.)*
+- **`stravin-relay`:** Roll pods with `maxUnavailable: 0`. Per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md), `stravin-relay` is a pure DynamoDB Streams -> NATS JetStream transactional outbox relay (zero Wasm, zero external HTTP webhooks). On `SIGTERM`, each pod stops fetching new DynamoDB Stream batches, flushes in-flight JetStream publishes (protected by server-side `Nats-Msg-Id` deduplication), and writes its final sequence checkpoint (`STREAMS#CHECKPOINT`) so the replacement pod resumes without gaps.
 - **`stravin-pack`:** Roll pods with `maxUnavailable: 0` (keeping total active workers at or below manifest shard count `M`). On `SIGTERM`, each worker stops claiming new shard leases, completes any active two-phase manifest swap (`Publish` → `Supersede`), releases its DynamoDB lease, and exits.
 
 ### Wave 3: `stravin-node` (Canary → Slow Rolling)
@@ -124,11 +124,11 @@ Halt promotion and roll back immediately if any canary or rolling wave breaches 
 | `stravin_node_request_duration_seconds` p99 or error spike, or Wasm timeout/OOM surge | `stravin-node` | Remove canary / halt rolling step and revert `stravin-node` |
 | `stravin_ddb_transact_total{result="conflict|throttled"}` regression on new pods | `stravin-node` | Halt rollout immediately; inspect schema/CAS logic |
 | `stravin_pack_compaction_lag_seconds` spike or manifest-swap errors | `stravin-pack` | Halt Wave 2 and revert `stravin-pack` before touching `stravin-node` |
-| DynamoDB Streams iterator age spike or JetStream publish errors (`v1.12.x`: webhook DLQ spike) | `stravin-relay` (`stravin-hook`) | Halt Wave 2 and revert `stravin-relay` before touching `stravin-node` |
+| DynamoDB Streams iterator age spike or JetStream publish errors | `stravin-relay` | Halt Wave 2 and revert `stravin-relay` before touching `stravin-node` |
 | `stravin_otel_dropped_items_total` spike or missing metrics | Any | **Pause rollout** (never promote blindly without telemetry visibility) |
 
 !!! note "Reverse-Order Rollback"
-    Because every release maintains N / N-1 wire and schema compatibility, rollbacks require no data migration. Revert Core services in **reverse wave order** (`stravin-edge` → `stravin-node` → `stravin-pack`/`stravin-relay` [`stravin-hook` in `v1.12.x`] → `stravin-ctrl`) using the same surge-first (`maxUnavailable: 0`) and graceful-drain rules.
+    Because every release maintains N / N-1 wire and schema compatibility, rollbacks require no data migration. Revert Core services in **reverse wave order** (`stravin-edge` → `stravin-node` → `stravin-pack`/`stravin-relay` → `stravin-ctrl`) using the same surge-first (`maxUnavailable: 0`) and graceful-drain rules.
 
 ## Related Documents
 

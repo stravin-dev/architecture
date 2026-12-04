@@ -2,7 +2,7 @@
 
 This specification defines the wire contract, storage topology, security isolation rules, archive format, and action schemas shared by **Stravin Run** (`stravin-run`), the static Go runner agent (`stravin-runner`), and the first-party artifact/cache actions (`stravin-actions/upload-artifact`, `stravin-actions/download-artifact`, `stravin-actions/cache`).
 
-> **Contract Status:** **Proposed Contract (vNext)** — Neither `stravin-run` nor `stravin-runner` is implemented in `stravin-dev/core` v1.12.x. Wave 3 teams build directly to this specification alongside [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md), [ADR-0005: Declarative YAML Workflow Execution, First-Party Action Repositories, and Runner Runtime](../adr/0005-workflow-execution-and-runner-runtime.md), and the Geo-Ready PostgreSQL guardrails in [Full-Stack Build Waves](../roadmap/full-stack-waves.md).
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-run` + `stravin-runner` + `stravin-dev/actions`)** — Implemented across `stravin-run`, `stravin-runner`, and the first-party actions in `stravin-dev/actions` alongside [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md), [ADR-0005: Declarative YAML Workflow Execution, First-Party Action Repositories, and Runner Runtime](../adr/0005-workflow-execution-and-runner-runtime.md), and the Geo-Ready PostgreSQL guardrails in [Full-Stack Build Waves](../roadmap/full-stack-waves.md). Production cloud S3/Kubernetes deployment remains **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 

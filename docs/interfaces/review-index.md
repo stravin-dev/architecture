@@ -2,7 +2,7 @@
 
 This specification defines the contract between **Stravin Review** (PR diff viewer and repository browser) and **Stravin Index** (trigram search, AST symbol navigation, and cross-repository reference graphs).
 
-> **Contract Status:** **Proposed Contract (vNext)** — Neither Stravin Review nor Stravin Index is implemented in `stravin-dev/core` v1.12.x. Both teams build directly to this specification.
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-review` + `stravin-index`)** — Both services run in local Docker Compose, backing PR diff symbol hover/definition (`GET /v1/index/hover`, `GET /v1/index/definition`) and unified search (`GET /api/v1/search`). Production Kubernetes / Cilium eBPF deployment remains **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 

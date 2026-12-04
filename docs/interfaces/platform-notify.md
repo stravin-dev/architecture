@@ -2,7 +2,7 @@
 
 This specification defines the meet-in-the-middle contract between internal **NATS JetStream Platform Events** (emitted by **Stravin Core**, **Stravin Review**, **Stravin Run**, **Stravin Gate**, and **Stravin Auth**) and **Stravin Notify** (`stravin-notify`), the dedicated human-facing user notification service running **in parallel to** [Stravin Webhooks (`stravin-webhooks`)](external-webhooks.md).
 
-> **Contract Status:** **Proposed Contract (vNext)** — Aligns with [ADR-0001: Platform Transport, Internal Events, External Webhooks, and Durable Workflows](../adr/0001-platform-transport-events-webhooks.md) and [ADR-0003: Platform IAM, Authentication, STS, and Pluggable SSO Seam](../adr/0003-platform-auth-and-sso-seam.md). `stravin-notify` is a **Temporal-free** platform service with independent JetStream durable consumers and blast radius.
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-notify`)** — Aligns with [ADR-0001: Platform Transport, Internal Events, External Webhooks, and Durable Workflows](../adr/0001-platform-transport-events-webhooks.md) and [ADR-0003: Platform IAM, Authentication, STS, and Pluggable SSO Seam](../adr/0003-platform-auth-and-sso-seam.md). `stravin-notify` is a **Temporal-free** platform service with independent JetStream durable consumers and blast radius. Production Kubernetes / Cilium eBPF deployment remains **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 

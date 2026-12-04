@@ -1,24 +1,28 @@
 # Repository Overview (`Code` Tab)
 
-The Repository Overview (`Code` tab) is the default landing surface for every repository (`/:org/:repo`). It shares the exact global top bar and 5-tab repository shell (`Code | Pull Requests | Actions | Merge Queue | Settings`) used across **Stravin Review**, **Stravin Run**, and **Stravin Gate**, pairing fast Git tree browsing with verified commit metadata and an uncluttered `About` rail.
+The Repository Overview (`Code` tab) is the default landing surface for every repository (`/:org/:repo` and nested `/:org/:suborg.../:repo`). It shares the unified shell top header and 4-tab attached repository navigation (`Code | Pull Requests | Actions | Settings`; `Merge Queue` is hidden from active nav for now) used across **Stravin Review**, **Stravin Run**, and **Stravin Settings**, pairing fast Git tree browsing and blame inspection with verified commit metadata and an uncluttered `About` rail.
 
 ![Stravin Repository Overview mockup](assets/repo-overview.png)
 
 ## Key Elements
 
-- **Shared Repository Chrome:** Identical top bar (`StravinMark`, `org / repo`, license pill, global `Stravin Index` search, quick create, inbox, profile avatar) and repository tab bar with `Code` highlighted by a 2px Strata Teal underline.
+- **Shared Repository Chrome:** Identical top header (`StravinMark`, `org / repo` switcher, visibility pill, `/` global `Stravin Index` search modal, `+` quick create, inbox, profile avatar) and attached repository tab bar with `Code` highlighted by a 2px Strata Teal underline and modifier-click / middle-click support.
 - **Ref Switcher & Primary Toolbar:**
-    - **Branch / Tag Switcher (`main`):** Strata Teal-bordered selector supporting instant search across branches and tags, alongside direct `branches` and `tags` counts.
-    - **`Go to file` (`t`):** Keyboard-first fuzzy file finder powered by **Stravin Index** for instant path navigation without expanding nested directories.
+    - **Branch / Tag Switcher (`main`):** Strata Teal-bordered selector supporting instant search across branches and tags, alongside direct `branches` and `tags` links. Switching branches while viewing a file keeps the current file open with the new branch's contents (falling back cleanly to repo root if the path does not exist on the target branch).
+    - **`Go to file` (`GoToFileInput`):** Inline prefix-filtered file finder dropdown positioned in the file viewer controls for instant path navigation without expanding nested directories.
     - **Primary `Clone` CTA:** Strata Teal dropdown button exposing HTTPS (`stravin-edge` smart HTTP v2), SSH, and one-click copy commands.
-- **Latest Commit Bar with Cryptographic Verification:** Anchors the top of the file tree card with committer avatar, `@handle`, commit subject, Glacier Mint `Verified` badge (validated against registered GPG or SSH public keys in `stravin-auth`), short monospace SHA, relative timestamp, and total commit count.
-- **File Tree Table:** Displays directories first (with Strata Teal folder icons) followed by root files, each paired with its latest touching commit subject and relative age. Clicking any directory updates the tree in place; clicking a file opens the blob viewer with syntax highlighting and **Stravin Index** symbol hover.
-- **Sanitized `README.md` Preview Card:** Renders the repository's root README directly below the file tree inside a sandboxed, XSS-sanitized Markdown pipeline (`Sanitized Markdown` indicator). Raw HTML `<script>`, unsafe `javascript:` URIs, and untrusted inline styles are stripped server-side in `stravin-web` before delivery.
+- **Latest Commit Bar with Cryptographic Verification:** Anchors the top of the file tree card (and aligns above the file viewer content when viewing a blob) with committer avatar, `@handle`, commit subject, Glacier Mint `Verified` badge (validated against registered GPG or SSH public keys in `stravin-auth`), short monospace SHA, relative timestamp, and total commit count.
+- **File Tree & Blob Viewer (`FileTreePanel` + `CodeBlobViewer` + `FileBlameViewer`):**
+    - **Root File Tree Table:** Displays directories first (with Strata Teal folder icons) followed by root files, each paired with its latest touching commit subject and relative age.
+    - **File Viewer Layout:** Opening a file displays a non-collapsible left **`FileTreePanel`** (`Files` header positioned cleanly above the tree container with no redundant inner tree search box), an aligned file path header (showing repo name and path breadcrumbs), the latest file-touching commit bar, and **`Preview | Code | Blame`** view mode tabs:
+        - **`Preview`:** Sanitized rendered preview for Markdown and supported rich formats (`SafeHtmlRenderer`).
+        - **`Code`:** Syntax-highlighted source view with symbol outline (`FileOutlineSymbolsPanel`) and **Stravin Index** symbol hover.
+        - **`Blame` (`FileBlameViewer`):** Line-by-line contiguous blame hunks served by `GET /v1/catalog/repos/{org}/{repo}/blame` (`internal/review/blame.go`, walking up to 100 path-touching commits), enriched with commit SHA, author avatar, diff stats, and linked pull request numbers.
+- **Sanitized `README.md` Preview Card:** Renders the repository's root README directly below the file tree inside a sandboxed, XSS-sanitized Markdown pipeline (`Sanitized Markdown` indicator). Raw HTML `<script>`, unsafe `javascript:` URIs, and untrusted inline styles are stripped before delivery.
 - **Right `About` Rail (`300px`):**
-    - **About:** Repository description, documentation URL, Strata Teal topic pills, license (`Apache-2.0`), `README.md`, and security policy links.
-    - **Releases:** Latest semantic release tag (`v1.12.1`) with Glacier Mint `Latest` pill, relative release age, and link to full release history.
+    - **About:** Repository description (persisted via Postgres), documentation URL, Strata Teal topic pills, license, and `README.md` link.
     - **Contributors:** Avatar strip of top contributors with total count.
-    - **Languages:** Proportional multi-segment language bar and exact percentage breakdown (Go, Shell, Makefile, Dockerfile).
+    - **Languages:** Proportional multi-segment language bar and exact percentage breakdown.
 
 ## Code Browsing & Verification Flow
 

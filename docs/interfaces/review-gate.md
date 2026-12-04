@@ -2,7 +2,7 @@
 
 This specification defines the contract between **Stravin Review** (pull requests, approvals, stacked diffs) and **Stravin Gate** (serialized merge queues, branch protection, and policy enforcement).
 
-> **Contract Status:** **Proposed Contract (vNext)** — Neither Stravin Review nor Stravin Gate is implemented in `stravin-dev/core` v1.12.x. Both teams build directly to this specification.
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-review` + `stravin-gate`)** — Both services run in local Docker Compose backed by Postgres, NATS JetStream, and Temporal (`stravin-gate` only). Production Kubernetes / Cilium eBPF deployment remains **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 
