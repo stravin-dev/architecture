@@ -1,6 +1,6 @@
 # ADR-0003: Platform IAM, Authentication, STS, and Pluggable SSO Seam (`stravin-auth`)
 
-- **Status:** Proposed
+- **Status:** Accepted (Implemented in `stravin-dev/platform` & `stravin-dev/core`; Native SAML 2.0 TBD)
 - **Date:** 2026-11-26
 - **Scope:** Platform identity, authentication, Security Token Service (STS), coarse org/repo RBAC, Valkey `jti` revocation, and pluggable enterprise SSO & directory sync (`OIDC`, `SCIM 2.0`, optional `WorkOS` adapter, future `SAML 2.0`) across **Stravin Core**, **Stravin Review**, **Stravin Run**, **Stravin Index**, **Stravin Gate**, **Stravin Webhooks**, and **Stravin Notify**.
 

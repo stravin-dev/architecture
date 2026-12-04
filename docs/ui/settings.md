@@ -2,6 +2,12 @@
 
 Stravin Settings keeps configuration approachable for both small standalone teams and enterprise organizations. Every settings page uses a single predictable left rail—`General`, `Access & SSO`, `Branches & Gate`, `Runner Pools & Apps`, `Webhooks`, `Notifications`—and progressive-disclosure cards that hide rarely changed tuning knobs behind sensible defaults.
 
+!!! info "Durable Settings Persistence (`settings_json`)"
+    User, organization, team, and repository settings persist in Geo-Ready PostgreSQL JSONB columns across reloads:
+
+    - **`stravin-auth` (`migrations/auth/0007_settings_json.sql`):** Persists `settings_json` on `auth.user_profiles`, `auth.organizations`, and `auth.org_teams` (plus `role` on `auth.org_team_members`). Organization descriptions support up to **10,000 runes of Markdown** edited through an inline **Write / Preview** composer.
+    - **`stravin-review` (`migrations/review/0009_repo_settings.sql`):** Persists `settings_json` on `review.repositories` (repository description, template flag, release immutability, feature toggles, archived state, collaborators, rulesets, tag rules, actions config, environments, deploy keys, secret metadata, and workflow variables).
+
 ## Branches & Merge Gate
 
 ![Stravin Settings Branches and Merge Gate mockup](assets/settings-branches-gate.png)

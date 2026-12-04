@@ -8,7 +8,7 @@ The Actions workspace gives developers an immediate GitHub Actions mental modelâ
 
 ### Key Elements
 
-- **Left Workflow Rail & Runner Pool Health:** Lists repository workflows with run counts alongside a compact **Runner Pools** card showing live `Hosted` capacity and `External OIDC` online runners without opening a separate admin page.
+- **Left Workflow Rail with Sidebar Filter Icons & Runner Pool Health:** Lists repository workflows with sidebar filter icons and run counts alongside a compact **Runner Pools** card showing live `Hosted` (`stravin-runner`) capacity and `External OIDC` online runners without opening a separate admin page.
 - **Clear Run Rows:** Every run displays status (`Running`, `Passed`, `Failed`, `Reused`), commit or PR title, workflow name, branch/SHA, runner pool badge (`Hosted` in Strata Teal vs `External OIDC` in Blueprint Blue), elapsed duration, and a one-click **`Re-run`** button.
 - **`tree_oid` Reuse Transparency:** Runs satisfied completely by cached verdicts show a Glacier Mint `Reused` pill and near-zero duration so engineers immediately understand why CI completed in seconds.
 

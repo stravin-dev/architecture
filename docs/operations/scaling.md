@@ -1,9 +1,9 @@
 # Service Scaling
 
-!!! warning "Status: TBD / Planned (Not Yet Built)"
-    Only the **local Docker Compose + Floci development experience** exists today in `stravin-dev/core` (`v1.12.x`). Service interfaces, graceful shutdown hooks, and bounded-cardinality OpenTelemetry/Prometheus metrics are defined and implemented, while **production Kubernetes autoscaling manifests, HPA/KEDA policies, and scaling controllers are TBD** and will be built with the final production platform.
+!!! warning "Status: TBD / Planned (Production Kubernetes Not Yet Built)"
+    Local Docker Compose stacks exist today across `stravin-dev/core` (`v1.22.x`), `stravin-dev/platform`, and `stravin-dev/observability`. Service interfaces, graceful shutdown hooks, and bounded-cardinality OpenTelemetry/Prometheus metrics are implemented, while **production Kubernetes autoscaling manifests, HPA/KEDA policies, and scaling controllers are TBD** and will be built with the production Kubernetes deployment layer.
 
-This document defines how Stravin Core's five Go daemons (`stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-relay` [`stravin-hook` in `v1.12.x`], and `stravin-ctrl`) and the `vNext` platform foundation services (`NATS JetStream`, `Temporal`, `stravin-webhooks`, `stravin-auth`, and `stravin-notify`) scale up/out under increasing load, scale down/in when load subsides, and how operators and autoscalers use OpenTelemetry metrics to decide when to act.
+This document defines how Stravin Core's five Go daemons (`stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-relay`, and `stravin-ctrl`) and the platform foundation services (`NATS JetStream`, `Temporal`, `stravin-webhooks`, `stravin-auth`, and `stravin-notify`) scale up/out under increasing load, scale down/in when load subsides, and how operators and autoscalers use OpenTelemetry metrics to decide when to act.
 
 Storage-plane ceilings (DynamoDB WCUs/shards and S3 prefix partitioning) are covered separately in [Performance & Throughput Scaling](../core/performance.md); this guide focuses strictly on scaling Stravin's services.
 
@@ -14,7 +14,7 @@ Storage-plane ceilings (DynamoDB WCUs/shards and S3 prefix partitioning) are cov
 | **`stravin-edge`** | **Horizontal** (primary) | Unbounded per region (behind L4/L7 LB) | Add stateless replicas immediately; zero warmup required | Mark unready, drain in-flight SSH/HTTP Git streams, terminate |
 | **`stravin-node`** | **Horizontal + Vertical** | Unbounded horizontally; vertical bounded by instance NVMe/RAM | **Out:** Add nodes to rendezvous ring (remaps `~1/N` repos). **Up:** Larger NVMe/RAM for huge monorepo working sets | **Conservative:** Step down 1 node at a time after long cooldown to protect warm NVMe cache hit ratio; drain active streams |
 | **`stravin-pack`** | **Horizontal + Vertical** | Horizontal capped by active manifest shards (`M`); vertical for Tier 1 repack RAM/CPU | **Out:** Add workers up to `M` to claim idle shard leases. **Up:** Bigger CPU/RAM/NVMe for deep delta repacks | Release shard lease cleanly after completing active two-phase manifest swap; scale down when lag clears or lease contention rises |
-| **`stravin-relay`** (`stravin-hook` in `v1.12.x`) | **Horizontal** (primary) | Capped by DynamoDB Streams shard count | Add stream relay consumers up to active shard count to publish Standard Async Event Envelopes onto `STRAVIN_CORE` JetStream (zero Wasm, zero external HTTP) | Stop polling new stream batches, flush in-flight JetStream publishes (`Nats-Msg-Id`), commit sequence checkpoint, terminate |
+| **`stravin-relay`** | **Horizontal** (primary) | Capped by DynamoDB Streams shard count | Add stream relay consumers up to active shard count to publish Standard Async Event Envelopes onto `STRAVIN_CORE` JetStream (zero Wasm, zero external HTTP) | Stop polling new stream batches, flush in-flight JetStream publishes (`Nats-Msg-Id`), commit sequence checkpoint, terminate |
 | **`stravin-ctrl`** | **Fixed HA + Vertical** | **1 active leader** + 1–2 warm standbys (never active-active) | Vertical only (CPU/RAM/network) if post-failover parallel `HeadObject` scrubs saturate the leader | Scale down vertically only after verifying failover scrub drill fits within target RTO |
 
 ## Telemetry-Driven Scaling Loop
@@ -85,17 +85,17 @@ flowchart TD
     - `stravin_pack_uncompacted_packs` and `stravin_pack_compaction_lag_seconds` remain near baseline for 10–15 minutes, **or** `stravin_pack_lease_contention_total` rises sharply (workers fighting over too few dirty shards).
 - **How to scale in safely:** On `SIGTERM`, stop claiming new shard leases, finish any in-progress two-phase manifest swap (`Publish` → `Supersede`), and explicitly release held DynamoDB leases before exiting.
 
-### 4. `stravin-relay` (`stravin-hook` in `v1.12.x`) (Horizontal)
+### 4. `stravin-relay` (Horizontal)
 
-In `vNext` ([ADR-0001](../adr/0001-platform-transport-events-webhooks.md)), `stravin-relay` (renamed from `stravin-hook` in Core `v1.12.x`) is a pure, lightweight transactional outbox relay that tails DynamoDB Streams (`Ref History` `NEW_IMAGE`) and publishes Standard Async Event Envelopes onto **NATS JetStream** (`STRAVIN_CORE`) completely off the `git push` path. `stravin-relay` runs **zero Wasm** and sends **zero external HTTP webhooks** (external HTTP delivery scales independently in `stravin-webhooks`, and any future async `post-receive` Wasm runner scales as a separate JetStream consumer).
+Per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md), `stravin-relay` is a pure, lightweight transactional outbox relay that tails DynamoDB Streams (`Ref History` `NEW_IMAGE`) and publishes Standard Async Event Envelopes onto **NATS JetStream** (`STRAVIN_CORE`) completely off the `git push` path. `stravin-relay` runs **zero Wasm** and sends **zero external HTTP webhooks** (external HTTP delivery scales independently in `stravin-webhooks`, and any future async `post-receive` Wasm runner scales as a separate JetStream consumer).
 
 - **Scaling type:** **Horizontal.** Scale relay instances up to the active DynamoDB Streams shard count (one active consumer per shard). Because `stravin-relay` performs no outbound internet I/O or Wasm execution, vertical CPU/RAM requirements stay minimal and predictable.
 - **When to increase (scale out):**
     - DynamoDB Streams iterator age / consumer lag rises continuously (events aging faster than `stravin-relay` publishes them to JetStream).
-    - Relay goroutine/CPU utilization exceeds 70% (`v1.12.x` `stravin-hook`: `hook.async.dispatch` latency or outbound webhook retry/DLQ queue depth grows).
+    - Relay goroutine/CPU utilization exceeds 70%.
 - **When to decrease (scale in):**
     - Stream iterator age is near zero and CPU stays low (< 25%) for 10–15 minutes.
-- **How to scale in safely:** Stop polling new stream batches, flush in-flight JetStream publishes (deduplicated via `Nats-Msg-Id`), and commit the final DynamoDB Stream sequence checkpoint before terminating. *(In `v1.12.x`, `stravin-hook` finishes in-flight HTTP webhook deliveries before committing its checkpoint.)*
+- **How to scale in safely:** Stop polling new stream batches, flush in-flight JetStream publishes (deduplicated via `Nats-Msg-Id`), and commit the final DynamoDB Stream sequence checkpoint before terminating.
 
 ### 5. `stravin-ctrl` (Fixed HA + Vertical Only)
 
@@ -132,7 +132,7 @@ Per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md) and [ADR-0003]
 | `stravin_pack_uncompacted_packs` & `stravin_pack_compaction_lag_seconds` rising + low `stravin_pack_lease_contention_total` | `stravin-pack` | **Horizontal Out** (up to `M`) | Compaction falling behind push rate; add workers up to manifest shard count `M`. |
 | `stravin_pack_compaction_duration_seconds` (p99) high + high per-worker RAM/NVMe | `stravin-pack` | **Vertical Up** | Single-shard Tier 1 repack is memory/CPU bound; move workers to larger instance class. |
 | `stravin_pack_lease_contention_total` rising + low lag | `stravin-pack` | **Horizontal In** | Excess idle workers contending on leases; remove workers. |
-| DynamoDB Streams iterator age / JetStream publish lag rising (`v1.12.x`: `hook.async.dispatch` backlog) | `stravin-relay` (`stravin-hook`) | **Horizontal Out** | Outbox relay falling behind; add consumers up to active DynamoDB Streams shard count. |
+| DynamoDB Streams iterator age / JetStream publish lag rising | `stravin-relay` | **Horizontal Out** | Outbox relay falling behind; add consumers up to active DynamoDB Streams shard count. |
 | `ctrl.scrub.region` duration approaching RTO during drill | `stravin-ctrl` | **Vertical Up** | Increase leader/standby CPU/RAM/network; keep active count fixed at 1. |
 
 ## Anti-Thrashing & Safety Guardrails

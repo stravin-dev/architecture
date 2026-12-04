@@ -2,7 +2,7 @@
 
 This specification defines the contract between **Stravin Review** (pull requests, stacked diffs, inline review) and **Stravin Run** (ephemeral CI runners and pipelines).
 
-> **Contract Status:** **Proposed Contract (vNext)** — Neither Stravin Review nor Stravin Run is implemented in `stravin-dev/core` v1.12.x. Both teams build directly to this specification. External runner execution seams, pool isolation, and OIDC App authentication follow [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md).
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-review` + `stravin-run`)** — Both services run in local Docker Compose backed by Postgres, NATS JetStream, and Temporal (`stravin-run`). External runner execution seams, pool isolation, and OIDC App authentication follow [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md). Production Kubernetes / Cilium eBPF deployment remains **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 

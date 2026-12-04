@@ -1,6 +1,6 @@
 # ADR-0005: Declarative Workflow Execution, First-Party Action Repositories, and Runner Runtime
 
-- **Status:** Proposed
+- **Status:** Accepted (Implemented in `stravin-dev/platform` & `stravin-dev/actions`)
 - **Date:** 2026-11-26
 - **Scope:** Declarative workflow syntax and expression safety, OCI/Wasm-first hybrid action execution runtimes, first-party action repositories (`stravin-actions/*`), static Go runner runtime (`stravin-runner`) with local Docker parity, and Day-1 third-party ephemeral microVM runner hooks across **Stravin Run**, **Stravin Core**, **Stravin Gate**, **Stravin Auth**, and **Stravin Webhooks**.
 

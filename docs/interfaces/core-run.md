@@ -8,7 +8,7 @@ This specification defines the contract between **Stravin Core** (bare Git stora
 | :--- | :--- | :--- |
 | **Git refs, commits, packfiles, Valkey+S3 pack cache, precomputed bundles** | **Stravin Core** | S3 pack sharding, DynamoDB Ref-CAS, Valkey/S3 spillover thresholds, `stravin-node` NVMe cache |
 | **Pipeline definitions, runner scheduling, VM/container sandboxes, build logs, artifacts** | **Stravin Run** | MicroVM/Firecracker pool, runner autoscaling, artifact storage, secret vault |
-| **Trigger events (push, tag creation, ref updates)** | **Stravin Core** (`stravin-hook` in `v1.12.x`; `stravin-relay` in `vNext`) | DynamoDB Streams shard checkpointing and DLQ internals |
+| **Trigger events (push, tag creation, ref updates)** | **Stravin Core** (`stravin-relay` -> NATS JetStream `STRAVIN_CORE`) | DynamoDB Streams shard checkpointing and DLQ internals |
 | **Clone/fetch authorization for ephemeral runners** | **Stravin Core** (enforcement) / **Stravin Run** (token request) | Core validates short-lived scoped tokens at `stravin-edge`; Run injects them into runner git credentials |
 
 ## 2. Interaction Flow

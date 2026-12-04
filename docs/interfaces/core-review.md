@@ -62,9 +62,21 @@ Review uses Smart HTTP/SSH on `stravin-edge` for web-editor commits, branch crea
 - `POST /{tenant_id}/{repo_id}.git/git-receive-pack` (decompressed body cap `256 MiB`)
 - Internal `stravin-edge` -> `stravin-node` transport: `/stravin.core.v1.GitWire/Stream` with codec `stravin-gitwire` and headers `x-stravin-tenant-id`, `x-stravin-repo-id`, `x-stravin-operation`, `x-stravin-git-protocol`, `traceparent`.
 
-### 4.2 Read-Only Git Data & Diff API — *Proposed Core Extension (vNext)*
+### 4.2 Git Data & Diff gRPC API (`stravin.core.v1.GitData`) — *Implemented in Core `v1.22.x`*
 
-To render PR diffs, file browsers, blame, and stacked-diff base comparisons without cloning full repositories into Review pods, Core exposes a stateless gRPC service backed by `stravin-node`'s warm NVMe cache and S3 pack plane:
+To render PR diffs, file browsers, blame, and stacked-diff base comparisons without cloning full repositories into Review pods, `stravin-node` (`internal/rpc/gitdata.go`) exposes the stateless `stravin.core.v1.GitData` gRPC service backed by its warm NVMe cache and S3 pack plane:
+
+- **Implemented RPCs on `stravin-node`:**
+    - `GetDiff` — Computes diff entries (`path`, `old_path`, `change_kind`, `mime_type`, `is_binary`, `old_blob_oid`, `new_blob_oid`, `old_size_bytes`, `new_size_bytes`, `additions`, `deletions`, text `hunks`).
+    - `GetBlob` — Streams raw blob bytes by OID with bounded size limits (backing `stravin-web`'s sandboxed blob proxy and `stravin-review`'s file viewer).
+    - `ListTree` — Lists repository tree entries for directory browsing and file-tree navigation.
+    - `ListRefs` — Lists repository branches and tags (`refs/heads/*`, `refs/tags/*`).
+    - `GetCommitLog` — Walks commit history for commit logs, latest-touching file commits, and `stravin-review`'s file blame API (`GET /v1/catalog/repos/{org}/{repo}/blame`, walking up to 100 path-touching commits in `internal/review/blame.go`).
+    - `InitRepo` — Initializes a repository in Core storage when created via `stravin-review`.
+    - `MergeRefs` — Performs server-side ref merges (`stravin-dev/core` `v1.20.0`).
+    - `DeleteRef` — Deletes branches and tags (`refs/heads/*`, `refs/tags/*`, `stravin-dev/core` `v1.21.0`–`v1.22.0`).
+
+Reference Protobuf shape:
 
 ```protobuf
 syntax = "proto3";
@@ -136,8 +148,7 @@ Stravin supports first-class branch-on-branch stacked pull requests without hidd
 
 ### 5.1 Core -> Review: Ref Update Event (`STRAVIN_CORE` JetStream)
 
-- **Implemented in Core v1.12.x (`internal/hooks/async/dispatcher.go`):** `stravin-hook` currently consumes DynamoDB Streams `INSERT` on `RH#s` and POSTs flat HTTP `WebhookPayload` (`tenant_id`, `repo_id`, `ref`, `oid`, `pack_id`, `timestamp`) with headers `X-Stravin-Event: push`, `X-Stravin-Signature-256: sha256=<hex>`, and `traceparent`.
-- **Proposed Core Extension (vNext — NATS JetStream):** `stravin-relay` (renamed from `stravin-hook` in `vNext`) publishes the Standard Async Event Envelope to stream `STRAVIN_CORE` on subject `stravin.core.<tenant_id>.<repo_id>.ref.updated` with NATS headers `Nats-Msg-Id: <idempotency_key>`, `Stravin-Event-Type: core.ref.updated`, `Stravin-Schema-Version: 1.0`, and `traceparent`:
+- **Implemented (`stravin-dev/core` `v1.22.x` + `stravin-dev/platform`):** `stravin-relay` (which replaced `stravin-hook`) consumes DynamoDB Streams `INSERT` on `RH#s` and publishes the Standard Async Event Envelope to stream `STRAVIN_CORE` on subject `stravin.core.<tenant_id>.<repo_id>.ref.updated` with NATS headers `Nats-Msg-Id: <idempotency_key>`, `Stravin-Event-Type: core.ref.updated`, `Stravin-Schema-Version: 1.0`, and `traceparent`:
 
 ```json
 {

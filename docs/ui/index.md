@@ -2,12 +2,12 @@
 
 **Stravin** brings GitHub's familiar developer ergonomics—Pull Requests, Actions Runs, and Repository Settings—into a calm, high-contrast interface styled with Stravin's architectural palette and backed by the `vNext` platform stack (**Core**, **Review**, **Run**, **Index**, **Gate**, **Auth**, **Webhooks**, and **Notify**).
 
-!!! info "Design Status (`vNext` UI Specification)"
-    This section specifies the canonical web UI shell, core developer journeys, and visual design language for Stravin's upper layers. Screens are intentionally scoped to high-frequency daily workflows so users can orient immediately without tutorials.
+!!! info "Implementation Status (`stravin-dev/platform`)"
+    The web UI shell, profiles, repository code browser, Pull Requests (`@pierre/diffs` + `@pierre/trees`), Actions & Workflows, global Search (`/search` + modal), and Settings are implemented in `stravin-dev/platform` (`web/apps/shell` + `web/packages/*`) backed by the Go BFF (`stravin-web`). Active navigation exposes `Code | Pull Requests | Actions | Settings` on repositories (`Merge Queue` and org `Teams` are hidden from active nav for now while their backend services remain implemented).
 
 ## Design Principles
 
-1. **Familiarity without Clutter:** Keep GitHub's proven mental model—top bar, repository tabs (`Code | Pull Requests | Actions | Merge Queue | Settings`), conversation/diff review, live workflow logs, and left-rail settings—so any engineer is productive in seconds.
+1. **Familiarity without Clutter:** Keep GitHub's proven mental model—a unified shell top header with an attached tab navigation bar (`Code | Pull Requests | Actions | Settings` on repositories; modifier-click and middle-click open tabs in a new browser tab), conversation/diff review, live workflow logs, and left-rail settings—so any engineer is productive in seconds. (`Merge Queue` and org `Teams` remain implemented in the backend but are hidden from active nav for now.)
 2. **Intuitive First:** Every screen has one clear primary action (`New Pull Request`, `Queue for Merge`, `Run workflow`, `Save Changes`). Avoid nested menus, multi-step wizards, or cryptic backend jargon on the main canvas.
 3. **Progressive Disclosure:** Surface power-user capabilities—stacked diffs, `tree_oid` verdict reuse, Temporal DAG inspection, speculative Gate batches, and WorkOS/SCIM adapters—as compact inline affordances or collapsible drawers rather than mandatory configuration walls.
 4. **Unified Product Accent Language:** Subtle 2px tab underlines, status pills, and inline badges use each product layer's canonical accent so users can tell at a glance whether an affordance belongs to **Core**, **Review**, **Run**, **Index**, or **Gate**.
@@ -57,7 +57,8 @@ The Stravin web application shell is **full width (`width: 100%`)** with zero cr
 
 | Workflow Area | Kept Familiar from GitHub | Simplified or Upgraded in Stravin |
 | :--- | :--- | :--- |
-| **Repository Navigation** | `Code`, `Pull Requests`, `Actions`, `Settings` top tabs | Dedicated `Merge Queue` tab with live count; removes noisy Wiki/Projects/Insights clutter |
+| **Repository Navigation** | `Code`, `Pull Requests`, `Actions`, `Settings` top tabs | Unified top header + attached tab nav with modifier/middle-click support; removes noisy Wiki/Projects/Insights clutter (`Merge Queue` hidden from active nav for now) |
+| **Global Search (`Stravin Index`)** | Top-bar search shortcut (`/`) and dedicated search page | Keyboard-accessible **`GlobalSearchModal`** (`/`) and **`/search`** page (`@stravin/index-client`) spanning 7 categories (`code`, `prs`, `actions`, `repos`, `commits`, `orgs`, `users`) |
 | **Pull Request Review** | `Conversation`, `Commits`, `Checks`, `Files Changed` tabs + right rail | Optional single-line **Stack Strip** for stacked diffs, inline **Index** symbol hover, and a single **`Queue for Merge`** Gate CTA |
 | **CI / Workflow Runs** | Left workflow filter rail + recent runs list + collapsible step logs | Visual **Temporal Job DAG** above logs, instant **`tree_oid reused`** badges, and explicit `Hosted` vs `External OIDC` pool tags |
 | **Branch Protection & Queue** | Branch rule form + required status checks | Unified **Branches & Gate** screen backed synchronously by Core Tier 1 `wazero` hooks and speculative Gate batches |
@@ -67,20 +68,20 @@ The Stravin web application shell is **full width (`width: 100%`)** with zero cr
 
 ```mermaid
 flowchart TD
-    Top["Global Top Bar (Stravin Mark · Org/Repo · Index Search · Inbox · Profile)"]
+    Top["Global Top Bar (Stravin Mark · Org/Repo Switcher · / Search Modal · + Create · Inbox · Profile)"]
     Top --> Profiles["Profiles (User & Organization)"]
-    Top --> Tabs["Repository Tab Bar"]
+    Top --> Search["Global Search (/search · stravin-index)"]
+    Top --> Tabs["Attached Repository Tab Bar"]
 
     Profiles --> UserProfile["User Profile (Pinned · 52-Week Heatmap · Activity)"]
-    Profiles --> OrgProfile["Org Profile (Pinned · Filterable Repos · People · Languages)"]
+    Profiles --> OrgProfile["Org Profile (Overview · Organizations · Repositories · Pull Requests · People · Settings)"]
 
     Tabs --> Code["Code (Core + Index)"]
     Tabs --> PRs["Pull Requests (Review)"]
     Tabs --> Actions["Actions (Run)"]
-    Tabs --> Queue["Merge Queue (Gate)"]
     Tabs --> Settings["Settings (Auth · Gate · Webhooks · Notify)"]
 
-    Code --> RepoOverview["Repository Overview (Branch Switcher · File Tree · Verified Commit · README · About)"]
+    Code --> RepoOverview["Repository Overview (FileTreePanel · GoToFileInput · Preview | Code | Blame · README · About)"]
 
     PRs --> PRList["PR List (Open · Queued · Draft · Stack Filter)"]
     PRList --> PRDetail["PR Detail (Stack Strip · Diff + Index Hover · Gate Merge Box)"]

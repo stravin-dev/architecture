@@ -8,7 +8,7 @@ Local development separates telemetry storage and visualization from the Core an
 
 1. **`stravin-dev/observability` (Central LGTM + Gateway):** Owns the shared `stravin-obs` bridge network, `otel-gateway` (`:4317` OTLP/gRPC, `:4318` OTLP/HTTP, `:13133` health, `:8888` self-metrics), a single **Grafana** instance on `http://localhost:3001` (avoiding collision with `stravin-web` on `:3000`), **Prometheus** (`:9090` with OTLP receiver, remote-write receiver, and exemplar storage), **Tempo** (`:3200` with service-graph and span-metrics generator), and **Loki** (`:3100` with native OTLP log ingestion).
 2. **`stravin-dev/core` (`core-otel-collector`):** Receives OTLP traces, metrics, and logs from all five Core Go daemons (`stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-ctrl`, `stravin-relay`), scrapes Prometheus metrics from `stravin-node:8081`, `valkey-exporter:9121`, and `nats-exporter:7777`, stamps `stravin.stack=core`, and forwards to `otel-gateway:4317` over `stravin-obs` using a bounded non-blocking sending queue.
-3. **`stravin-dev/platform` (`platform-otel-collector`):** Receives OTLP traces, metrics, and logs from all 8 Platform services (`stravin-web`, `stravin-auth`, `stravin-review`, `stravin-run`, `stravin-gate`, `stravin-index`, `stravin-webhooks`, `stravin-notify`), scrapes `postgres-exporter:9187` (plus Temporal server metrics in Wave 8), stamps `stravin.stack=platform`, and forwards to `otel-gateway:4317` over `stravin-obs` via a bounded non-blocking queue so Platform stays healthy even when `stravin-dev/observability` is offline.
+3. **`stravin-dev/platform` (`platform-otel-collector`):** Receives OTLP traces, metrics, and logs from Platform services (`stravin-web`, `stravin-auth`, `stravin-review`, `stravin-run`, `stravin-gate`, `stravin-index`, `stravin-webhooks`, `stravin-notify`), scrapes `postgres-exporter:9187` and Temporal server metrics (`temporal:9091`), stamps `stravin.stack=platform`, and forwards to `otel-gateway:4317` over `stravin-obs` via a bounded non-blocking queue so Platform stays healthy even when `stravin-dev/observability` is offline.
 
 ```mermaid
 flowchart TD
@@ -23,7 +23,7 @@ flowchart TD
 
     subgraph PlatformStack["stravin-dev/platform (platform-net + stravin-obs)"]
         PlatformSvcs["8 Platform Services\nstravin-web | stravin-auth | stravin-review\nstravin-run | stravin-gate | stravin-index\nstravin-webhooks | stravin-notify"]
-        PlatformExporters["Platform Exporters\npostgres-exporter :9187\nTemporal metrics (Wave 8)"]
+        PlatformExporters["Platform Exporters\npostgres-exporter :9187\nTemporal metrics :9091"]
         PlatformCol["platform-otel-collector\nstamps stravin.stack=platform\nbounded queue -> otel-gateway:4317"]
     end
 
@@ -132,7 +132,7 @@ sequenceDiagram
     participant S3 as S3 (Home Region)
     participant Wasm as wazero Wasm Hook
     participant DDB as DynamoDB (Ref-CAS + History)
-    participant Hook as stravin-hook (Streams Consumer)
+    participant Relay as stravin-relay (Streams -> JetStream)
 
     Client->>EdgeR: git push (SSH / Smart HTTP)
     Note over EdgeR: Root span: edge.ingress (git.operation=push)
@@ -154,15 +154,14 @@ sequenceDiagram
     EdgeH-->>EdgeR: Stream ACK
     EdgeR-->>Client: Push succeeded
 
-    DDB--)Hook: DynamoDB Streams (Ref History NEW_IMAGE)
-    Note over Hook: Extract traceparent -> Span Link / Child Span: hook.async.dispatch
+    DDB--)Relay: DynamoDB Streams (Ref History NEW_IMAGE)
+    Note over Relay: Extract traceparent -> Publish STRAVIN_CORE w/ traceparent
 ```
 
 ### Fetch (`git fetch` / `git clone`) & Background Worker Traces
 
 - **Read Path (`git fetch` / `git clone`):** `stravin-edge` starts the root `edge.ingress` span (`git.operation=fetch`), propagates `traceparent` to local `stravin-node`, which records child spans for incremental DynamoDB manifest/ref queries (`ddb.query_refs`, `ddb.query_manifest`), local NVMe cache lookup (`node.cache.lookup`), concurrent local S3 pack fetches (`s3.get_pack`), optional cross-region `404 NoSuchKey` origin fallback (`s3.origin_fallback`), and sandboxed `git-upload-pack` execution (`node.git.upload_pack`).
-- **Async Outbox Continuation:** Because `stravin-node` persists the W3C `traceparent` string as a lightweight attribute on the `Ref History` item inside `TransactWriteItems`, `stravin-hook` (`v1.12.x`) links its asynchronous `hook.async.dispatch` and outbound webhook HTTP spans directly back to the originating `git push` trace without adding any write-path latency.
-    - **`vNext` Platform Trace Propagation ([ADR-0001](../adr/0001-platform-transport-events-webhooks.md), [ADR-0003](../adr/0003-platform-auth-and-sso-seam.md)):** In `vNext`, `stravin-relay` (renamed from `stravin-hook`) injects the persisted W3C `traceparent` into **NATS JetStream** message headers (`STRAVIN_CORE`). Downstream services (`Review`, `Run`, `Index`, `Gate`, `stravin-webhooks`, `stravin-auth`, `stravin-notify`) link spans via `SpanLinkFromTraceparent`, and **Run** / **Gate** propagate `traceparent` across **Temporal** workflow and activity headers so a single Tempo trace links `git push` → `stravin-relay` → JetStream → Temporal / `stravin-webhooks` / `stravin-notify`.
+- **Async Outbox Continuation:** Because `stravin-node` persists the W3C `traceparent` string as a lightweight attribute on the `Ref History` item inside `TransactWriteItems`, `stravin-relay` injects that `traceparent` into **NATS JetStream** message headers (`STRAVIN_CORE`) without adding any write-path latency. Downstream services (`Review`, `Run`, `Index`, `Gate`, `stravin-webhooks`, `stravin-auth`, `stravin-notify`) link spans via `SpanLinkFromTraceparent`, and **Run** / **Gate** propagate `traceparent` across **Temporal** workflow and activity headers so a single Tempo trace links `git push` -> `stravin-relay` -> JetStream -> Temporal / `stravin-webhooks` / `stravin-notify`.
 - **Background Daemons (`stravin-pack` & `stravin-ctrl`):**
     - `stravin-pack` opens a root trace per compaction job (`pack.compact.shard`) with child spans for lease acquisition (`ddb.lease_acquire`), S3 pack download, merge/indexing, two-phase manifest publish/supersede (`ddb.manifest_publish`, `ddb.manifest_supersede`), and delayed GC sweeps (`pack.gc.sweep`).
     - `stravin-ctrl` opens a root trace per failover or integrity scrub cycle (`ctrl.failover.transition`, `ctrl.scrub.region`) tagged with `failover_epoch`, recording `HeadObject` verification counts and any ref rewind transactions.
@@ -217,7 +216,7 @@ flowchart TD
     WebAuth["stravin-platform-web-auth\nstravin-web | stravin-auth | Browser"]
     ReviewIndex["stravin-platform-review-index\nstravin-review | stravin-index"]
     RunGate["stravin-platform-run-gate\nstravin-run | stravin-gate | webhooks | notify"]
-    Temporal["stravin-temporal (Wave 8)\nTemporal Server & Worker Queues"]
+    Temporal["stravin-temporal\nTemporal Server & Worker Queues"]
 
     Overview --> Core
     Overview --> Valkey
@@ -226,7 +225,7 @@ flowchart TD
     Overview --> WebAuth
     Overview --> ReviewIndex
     Overview --> RunGate
-    Overview -.->|"Wave 8"| Temporal
+    Overview --> Temporal
 ```
 
 | Dashboard | Stack / Scope | Primary Signals |
@@ -239,7 +238,7 @@ flowchart TD
 | **`stravin-platform-web-auth`** | Platform (`stravin-web`, `stravin-auth`, Browser) | BFF request rate/latency, browser trace ingestion (`POST /api/v1/telemetry/traces`), auth token/session latency, and Postgres pool health. |
 | **`stravin-platform-review-index`** | Platform (`stravin-review`, `stravin-index`) | Pull request and diff API latency, `stravin-node` gRPC call latency, code search query latency, and index update lag. |
 | **`stravin-platform-run-gate`** | Platform (`stravin-run`, `stravin-gate`, `stravin-webhooks`, `stravin-notify`) | Pipeline/gate evaluation throughput, webhook delivery latency/retries, and notification fan-out health. |
-| **`stravin-temporal`** *(Wave 8)* | Platform workflows (Temporal) | Workflow execution rates, task queue backlog, schedule-to-start latency, and worker poll health. |
+| **`stravin-temporal`** | Platform workflows (Temporal `:9091`) | Workflow execution rates, task queue backlog, schedule-to-start latency, and worker poll health. |
 
 | Dashboard Panel / Signal Group | Implemented Metrics | Purpose & Alert Thresholds |
 | :--- | :--- | :--- |
@@ -248,7 +247,7 @@ flowchart TD
 | **`stravin-node` Requests, NVMe Cache & Queueing** | `stravin_node_requests_total`, `stravin_node_request_duration_seconds`, `stravin_node_cache_hits_total` / `misses_total`, `stravin_node_cache_bytes_used`, `stravin_node_s3_pack_fetches_total`, `stravin_node_aux_index_refresh_failures_total`, `stravin_node_upload_pack_queue_wait_seconds`, `stravin_node_upload_pack_queue_timeouts_total` | Tracks warm NVMe cache efficiency, S3 fetches, `.midx`/commit-graph refresh health, and `upload-pack` concurrency semaphore queueing/timeouts. |
 | **CAS Conflict & Retry Rate** | `stravin_ddb_transact_total{result="ok\|conflict\|throttled"}`, `stravin_ddb_cas_retries_total` | Detects hot-ref contention, DynamoDB partition throttling, or adaptive sharding thresholds (`S`/`M`) that need expansion. |
 | **S3 Put/Get & Origin-Fallback Rate** | `stravin_s3_ops_total{op="put\|get\|head",result}`, `stravin_s3_origin_fallback_total` | Monitors regional S3 health and spikes in cross-region `404 NoSuchKey` origin fallback caused by S3 CRR lag. |
-| **Wasm Sync Hooks & Async Deliveries (`stravin-hook`)** | `stravin_hook_wasm_duration_seconds`, `stravin_hook_wasm_verdicts_total`, `stravin_hook_deliveries_total{result="ok\|retry\|dlq\|error"}`, `stravin_hook_delivery_duration_seconds`, `stravin_hook_stream_records_total` | Verifies Tier 1 hooks stay hidden inside the S3 upload window and tracks Tier 2 DynamoDB Streams processing, webhook latency, retries, and DLQ drops. |
+| **Wasm Sync Hooks & Outbox Relay (`stravin-node` / `stravin-relay`)** | `stravin_hook_wasm_duration_seconds`, `stravin_hook_wasm_verdicts_total`, `stravin_hook_deliveries_total{result="ok\|retry\|dlq\|error"}`, `stravin_hook_delivery_duration_seconds`, `stravin_hook_stream_records_total` | Verifies Tier 1 hooks stay hidden inside the S3 upload window and tracks Tier 2 DynamoDB Streams processing and outbox relay throughput. |
 | **Compaction Lag (`stravin-pack`)** | `stravin_pack_uncompacted_packs`, `stravin_pack_compaction_lag_seconds`, `stravin_pack_gc_reaped_total` | Ensures Tier-0 push packs are consolidated before read fan-out degrades `git-upload-pack` latency. |
 | **Telemetry Dropped** | `otelcol_exporter_enqueue_failed_spans`, `stravin_otel_dropped_items_total` | Surfaces genuine bounded queue overflows in the Go OTel SDK batch processor or Collector ingress buffers so blind spots never go unnoticed. |
 
@@ -266,6 +265,6 @@ flowchart TD
 - [Local Development with Docker Compose & Floci](local-dev.md) — 3-stack local startup order (`observability` -> `core` -> `platform`) and local ports table.
 - [Service Scaling](scaling.md) — Using these OpenTelemetry and Prometheus signals to scale each Stravin Go daemon up/out and down/in.
 - [System Topology & Request Flows](../core/topology.md) — Multi-region request paths traced by `stravin-edge`, `stravin-node`, `stravin-pack`, and `stravin-ctrl`.
-- [Server-Side Hooks](../core/hooks.md) — Concurrent S3 + `wazero` execution model and DynamoDB Streams outbox traced into `stravin-hook` (`v1.12.x`) / `stravin-relay` (`vNext`).
+- [Server-Side Hooks](../core/hooks.md) — Concurrent S3 + `wazero` execution model and DynamoDB Streams outbox traced into `stravin-relay`.
 - [Storage Layer: S3 & DynamoDB](../core/storage.md) — Shard keys (`ref_shard`, `manifest_shard`) and `Ref History` schema carrying trace context.
 - [ADR-0001: Platform Transport, Events & Webhooks](../adr/0001-platform-transport-events-webhooks.md) & [ADR-0003: Platform Auth & SSO Seam](../adr/0003-platform-auth-and-sso-seam.md) — `vNext` W3C `traceparent` propagation across NATS JetStream, Temporal, `stravin-webhooks`, `stravin-auth`, and `stravin-notify`.

@@ -2,7 +2,7 @@
 
 This specification defines the meet-in-the-middle contract between **Stravin Auth** (`stravin-auth`, the platform IAM, authentication, STS, and coarse RBAC service) and all consuming Stravin platform services (**Stravin Core**, **Stravin Review**, **Stravin Run**, **Stravin Index**, **Stravin Gate**, **Stravin Webhooks**, and **Stravin Notify**).
 
-> **Contract Status:** **Proposed Contract (vNext)** — See [ADR-0003: Platform IAM, Authentication, STS, and Pluggable SSO Seam](../adr/0003-platform-auth-and-sso-seam.md) and [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md). Core `v1.12.x` currently enforces static `tenant_id:actor_id:token` credentials and SSH `authorized_keys` via `edge.StaticAuthenticator`; `stravin-auth` replaces static auth in `vNext` while remaining strictly off the synchronous Git hot path.
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-auth` + `stravin-dev/core` `v1.19+` `stravin-edge`)** — See [ADR-0003: Platform IAM, Authentication, STS, and Pluggable SSO Seam](../adr/0003-platform-auth-and-sso-seam.md), [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md), and [ADR-0006: Bounded Nested Organizations and Team Overlays](../adr/0006-nested-orgs-and-team-overlays.md). `stravin-edge` supports both local JWKS + Valkey `jti` + dynamic SSH key resolution / per-repo RBAC via `stravin-auth` and `edge.StaticAuthenticator` fallback for standalone Core development. Native SAML 2.0 and production Cilium eBPF policies remain **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 
@@ -263,13 +263,17 @@ Adding a human member to a multi-member organization is always a **two-step, ema
     - `DELETE /v1/orgs/{org}/invitations/{id}` — Immediately revokes a pending invitation so its token can no longer be accepted.
     - `POST /v1/orgs/{org}/invitations/{id}/resend` — Rotates the single-use token hash, extends the TTL, and emits a fresh `auth.org.invite_created` event (rate-limited per invitation/org).
 
-### 4.9 Bounded Nested Organizations & Cross-Cutting Team Overlays — *Proposed Contract (vNext)*
+### 4.9 Bounded Nested Organizations, Settings Persistence & Team Overlays — *Implemented*
 
-See [ADR-0006: Bounded Nested Organizations, Monotonic Inheritance, and Cross-Cutting Team Overlays](../adr/0006-nested-orgs-and-team-overlays.md) for the full architectural specification. Summary of contract extensions on `stravin-auth`:
+See [ADR-0006: Bounded Nested Organizations, Monotonic Inheritance, and Cross-Cutting Team Overlays](../adr/0006-nested-orgs-and-team-overlays.md) for the full architectural specification. Summary of implemented contracts on `stravin-auth` (`migrations/auth/0006_nested_orgs_team_overlays.sql`, `migrations/auth/0007_settings_json.sql`):
 
-- **Bounded Hierarchy (`auth.organizations`):** Multi-member organizations (`is_personal = false`) support bounded nesting via `parent_id`, `depth` (`CHECK (depth >= 0 AND depth <= 3)`, configurable up to `4`), unique `(tenant_id, full_path)`, and GIN-indexed materialized `ancestor_ids TEXT[]`. Personal organizations (`is_personal = true`) remain strictly leaf-only (`parent_id IS NULL`, `depth = 0`, no children).
+- **Bounded Hierarchy (`auth.organizations`):** Multi-member organizations (`is_personal = false`) support bounded nesting via `parent_id`, `depth` (`CHECK (depth >= 0 AND depth <= 3)`, configurable up to `4`), unique `(tenant_id, full_path)`, and GIN-indexed materialized `ancestor_ids TEXT[]`. Personal organizations (`is_personal = true`) remain strictly leaf-only (`parent_id IS NULL`, `depth = 0`, no children) and mirror the owning user's avatar.
+- **Child Listing & Markdown Descriptions:**
+    - `GET /v1/orgs/{org}/children` lists direct child organizations by default, or all recursive descendants with `?recursive=true` (or `?include_descendants=true`).
+    - Organization descriptions support up to **10,000 runes** of Markdown (`maxOrgDescriptionRunes = 10000`).
+- **Durable Settings JSONB (`0007_settings_json.sql`):** `auth.user_profiles`, `auth.organizations`, and `auth.org_teams` persist structured settings in `settings_json JSONB`, and `auth.org_team_members` persists member `role`.
 - **Cross-Cutting Team Overlays (`auth.team_role_bindings`):** `auth.org_teams` and `auth.org_team_members` bind cross-cutting groups (e.g., infosec, auditors, SRE) directly to specific `repo` or `org` targets via `auth.team_role_bindings` (`tenant_id`, `id`, `team_id`, `target_type`, `target_id`, `role`).
-- **Single-Query Monotonic RBAC (`GetEffectiveRole` & `FilterPrincipals`):** Coarse RBAC evaluation (`/v1/auth/rbac/filter` and internal `GetEffectiveRole`) computes `MAX(role)` across ancestor org memberships (`ancestor_ids`), target org membership, direct repo bindings, and `team_role_bindings` in a single indexed SQL query (no recursive CTE, no child deny/downgrade overrides), returning provenance metadata for UI badges.
+- **Single-Query Monotonic RBAC (`GetEffectiveRole` & `FilterPrincipals`):** Coarse RBAC evaluation (`/v1/auth/rbac/filter`, `/v1/auth/rbac/provenance`, and internal `GetEffectiveRole`) computes `MAX(role)` across ancestor org memberships (`ancestor_ids`), target org membership, direct repo bindings, and `team_role_bindings` in a single indexed SQL query (no recursive CTE, no child deny/downgrade overrides), returning provenance metadata for UI badges.
 - **Role-Change & Route-Invalidation Events:** Mutations to `auth.org_team_members` and `auth.team_role_bindings` emit `stravin.auth.<tenant_id>.principal.role_changed` (`auth.principal.role_changed`); sub-org moves, renames, and delete cascades emit lifecycle events so `stravin-edge` evicts its Valkey `full_path -> (root_tenant_id, repo_id)` route cache and downstream services cascade deletions.
 
 ```mermaid

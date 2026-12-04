@@ -2,7 +2,7 @@
 
 This specification defines the contract between **Stravin Run** (CI runners and pipeline execution) and **Stravin Gate** (speculative merge queues and merge policy).
 
-> **Contract Status:** **Proposed Contract (vNext)** — Neither Stravin Run nor Stravin Gate is implemented in `stravin-dev/core` v1.12.x. Both teams build directly to this specification. External runner pool isolation, `app_id` verdict binding, partitioned `tree_oid` reuse, and Run-only `INFRA_ERROR` boundaries follow [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md); declarative workflow execution and the `stravin-runner` runtime follow [ADR-0005: Declarative YAML Workflow Execution, First-Party Action Repositories, and Runner Runtime](../adr/0005-workflow-execution-and-runner-runtime.md).
+> **Contract Status:** **Implemented (`stravin-dev/platform` `stravin-run` + `stravin-gate`)** — Both services run in local Docker Compose backed by Postgres, NATS JetStream, and Temporal. External runner pool isolation, `app_id` verdict binding, partitioned `tree_oid` reuse, and Run-only `INFRA_ERROR` boundaries follow [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md); declarative workflow execution and the `stravin-runner` runtime follow [ADR-0005: Declarative YAML Workflow Execution, First-Party Action Repositories, and Runner Runtime](../adr/0005-workflow-execution-and-runner-runtime.md). Production Kubernetes / Cilium eBPF deployment remains **TBD / Planned**.
 
 ## 1. Boundary & Ownership
 

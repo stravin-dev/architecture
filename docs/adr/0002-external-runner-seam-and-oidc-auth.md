@@ -1,6 +1,6 @@
 # ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication
 
-- **Status:** Proposed
+- **Status:** Accepted (Implemented in `stravin-dev/platform` & `stravin-dev/core`)
 - **Date:** 2026-11-25
 - **Scope:** External runner execution seam, CI DAG state-machine ownership, external CI integration tier, OIDC App authentication scope, and Git/Gate security hardening across **Stravin Core**, **Stravin Review**, **Stravin Run**, **Stravin Gate**, and **Stravin Webhooks** (`stravin-webhooks`).
 

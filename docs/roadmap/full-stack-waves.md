@@ -1,6 +1,11 @@
-# Full-Stack Build Waves (`Core v1.12.1` → Full Platform & Web UI)
+# Full-Stack Build Waves (`Core` → Full Platform & Web UI)
 
-This roadmap defines the actionable 4-wave implementation sequence taking Stravin from the currently shipped `stravin-dev/core` (`v1.12.1`) bare Git engine to a locally runnable, full-stack developer platform and web application.
+This roadmap tracks the implementation sequence that took Stravin from the standalone `stravin-dev/core` (`v1.12.1`) bare Git engine to the locally runnable, full-stack developer platform (`stravin-dev/core` `v1.22.0`, `stravin-dev/platform`, `stravin-dev/observability`, and `stravin-dev/actions`).
+
+!!! info "Implementation Status"
+    **Implemented in local Docker Compose:** Waves 1–4 below are implemented across `stravin-dev/core` (`v1.22.0`), `stravin-dev/platform`, `stravin-dev/observability`, and `stravin-dev/actions`, along with subsequent platform waves (User/Org Profiles & Code Browser, Org/Repo Lifecycle & Email Invites, Bounded Nested Organizations per [ADR-0006](../adr/0006-nested-orgs-and-team-overlays.md), Postgres `settings_json` persistence, File Blame & inline `@pierre/diffs` suggestions, and Consolidated 3-Stack LGTM + Temporal Observability).
+
+    **TBD / Planned:** Production Kubernetes deployment manifests, independent + umbrella Helm charts, Cilium eBPF production service mesh, autoscaling controllers (HPA/KEDA), and cloud multi-region provisioning.
 
 ## Locked-In Stack Defaults
 
@@ -89,7 +94,7 @@ flowchart LR
 
 ---
 
-## Wave 1 — Core `vNext` Foundation (`stravin-dev/core`)
+## Wave 1 — Core `vNext` Foundation (`stravin-dev/core`) — *Implemented*
 
 **Goal:** Equip `stravin-dev/core` with the event outbox, read-only Git Data/Diff RPCs, and JWKS JWT verification required by upper platform services while preserving 100% backward compatibility with standalone `v1.12.x` local workflows.
 
@@ -119,7 +124,7 @@ flowchart LR
 
 ---
 
-## Wave 2 — First Runnable Full-Stack Web UI (`stravin-dev/platform`)
+## Wave 2 — First Runnable Full-Stack Web UI (`stravin-dev/platform`) — *Implemented*
 
 **Goal:** Stand up the `stravin-dev/platform` monorepo and deliver the first end-to-end runnable Stravin experience: push code over Git, open a stacked PR in the browser, review virtualized diffs with `@pierre/diffs`, comment, and merge cleanly.
 
@@ -148,7 +153,7 @@ flowchart LR
 
 ---
 
-## Wave 3 — Actions, Merge Queue & Temporal (`stravin-dev/platform`)
+## Wave 3 — Actions, Merge Queue & Temporal (`stravin-dev/platform`) — *Implemented*
 
 **Goal:** Introduce durable workflow orchestration with Temporal to power CI pipelines (`stravin-run`), serialized merge queues (`stravin-gate`), and real-time UI streaming.
 
@@ -174,7 +179,7 @@ flowchart LR
 
 ---
 
-## Wave 4 — External Webhooks, Notifications, Code Index & Enterprise SSO (`stravin-dev/platform`)
+## Wave 4 — External Webhooks, Notifications, Code Index & Enterprise SSO (`stravin-dev/platform`) — *Implemented*
 
 **Goal:** Complete the full platform surface with outbound webhooks, human notifications, incremental code intelligence, enterprise SSO/DirectorySync add-ons, and Phase 2 visual diff renderers.
 

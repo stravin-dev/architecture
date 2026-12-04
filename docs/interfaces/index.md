@@ -51,20 +51,20 @@ flowchart LR
 
 Every pair of products either has a direct contract page below or stays intentionally decoupled through **Stravin Core**.
 
-| # | Intersection | Primary Direction & Pattern | Core Status | Specification |
+| # | Intersection | Primary Direction & Pattern | Implementation Status | Specification |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | **Core ⟷ Review** | Git Smart HTTP/SSH, Git Data/Diff gRPC, `STRAVIN_CORE` JetStream push events, Wasm hooks | Wire/Hooks in Core v1.12.x; Git Data API & JetStream publisher are vNext | [Core ⟷ Review](core-review.md) |
-| 2 | **Core ⟷ Run** | Ephemeral runner clone/fetch (Valkey+S3 pack cache, `bundle-uri`), `STRAVIN_CORE` JetStream triggers, Run Temporal workflows | Wire/PackCache/Hooks in Core v1.12.x; Scoped tokens, `bundle-uri` & JetStream are vNext | [Core ⟷ Run](core-run.md) |
-| 3 | **Core ⟷ Index** | Incremental indexing + replay backfill from `STRAVIN_CORE` JetStream, pack/tree/blob reads | Wire/Hooks/META in Core v1.12.x; Object/Stream API & JetStream are vNext | [Core ⟷ Index](core-index.md) |
-| 4 | **Core ⟷ Gate** | Sync `wazero` Wasm pre-receive hooks (`HookHostABI`), atomic Ref-CAS merges, `STRAVIN_CORE` drift events, Gate Temporal workflows | Wasm ABI/Ref-CAS/`stravin-ctrl` in Core v1.12.x; Atomic Merge RPC & JetStream are vNext | [Core ⟷ Gate](core-gate.md) |
-| 5 | **Review ⟷ Run** | Check suites/runs via JetStream, inline annotations, live logs, idempotent re-run/cancel, Run Temporal workflows | Proposed Contract (vNext) | [Review ⟷ Run](review-run.md) |
-| 6 | **Review ⟷ Gate** | Approval/policy eligibility snapshot, idempotent enqueue/dequeue API, JetStream queue feedback, Gate Temporal workflows | Proposed Contract (vNext) | [Review ⟷ Gate](review-gate.md) |
-| 7 | **Run ⟷ Gate** | Speculative merge-queue batch builds, JetStream verdicts bound to `(tree_oid, commit_oid, policy_version, app_id)`, fast cancel, Run & Gate Temporal workflows | Proposed Contract (vNext) | [Run ⟷ Gate](run-gate.md) |
-| 8 | **Review ⟷ Index** | PR diff code intelligence (go-to-def, find-refs, hover, cross-repo callers) over Cilium mTLS with lag fallback | Proposed Contract (vNext) | [Review ⟷ Index](review-index.md) |
-| 9 | **Platform Events ⟷ External Webhooks** | `stravin-webhooks` subscribing to `stravin.*.>` JetStream streams for outbound machine-to-machine HTTPS delivery, KMS HMAC-SHA256 signing, SSRF isolation, DLQ/replay | Direct HTTP webhooks in Core v1.12.x; Dedicated `stravin-webhooks` service is vNext | [External Webhooks](external-webhooks.md) |
-| 10 | **Platform Products ⟷ Stravin Auth** | `stravin-auth` standalone IAM/STS/RBAC, pluggable `IdentityProvider` + `DirectorySyncAdapter` seams (OIDC, SCIM 2.0, optional WorkOS adapter, future SAML 2.0), local JWKS + Valkey `jti` deny-list, `STRAVIN_AUTH` revocations | Static auth in Core v1.12.x; Dedicated `stravin-auth` service is vNext | [Platform Auth](platform-auth.md) |
-| 11 | **Platform Events ⟷ Stravin Notify** | `stravin-notify` (parallel to `stravin-webhooks`) subscribing to `stravin.*.>` for human notifications: preferences, quiet hours, digests, `stravin-auth` RBAC filtering, `ChannelAdapter` delivery | Proposed Contract (vNext) | [Platform Notify](platform-notify.md) |
-| 12 | **Run ⟷ Runner / Actions (Artifacts & Cache)** | Dual-mode `STRAVIN_RUNTIME_URL` & `STRAVIN_CACHE_URL` wire API (local loopback vs. Geo-Ready Postgres + direct-to-S3 presigned multipart vs. provider NVMe override), strict `ref_scope`/pool cache-poisoning isolation, streaming `tar.zst`, `stravin-actions/*` schemas | Proposed Contract (vNext) | [Run Artifacts & Cache](run-artifacts-cache.md) |
+| 1 | **Core ⟷ Review** | Git Smart HTTP/SSH, `stravin.core.v1.GitData` gRPC (`GetDiff`, `GetBlob`, `ListTree`, `ListRefs`, `GetCommitLog`, `InitRepo`, `MergeRefs`, `DeleteRef`), `STRAVIN_CORE` JetStream events, Wasm hooks | **Implemented** (`core` `v1.22.x` + `platform` `stravin-review`) | [Core ⟷ Review](core-review.md) |
+| 2 | **Core ⟷ Run** | Ephemeral runner clone/fetch (Valkey+S3 pack cache, `bundle-uri`), `STRAVIN_CORE` JetStream triggers, Run Temporal workflows | **Implemented** (`core` `v1.22.x` + `platform` `stravin-run`/`stravin-runner`; `bundle-uri` presigned S3 opt-in TBD) | [Core ⟷ Run](core-run.md) |
+| 3 | **Core ⟷ Index** | Incremental indexing + replay backfill from `STRAVIN_CORE` JetStream, `GitData` tree/blob reads | **Implemented** (`core` `v1.22.x` + `platform` `stravin-index`) | [Core ⟷ Index](core-index.md) |
+| 4 | **Core ⟷ Gate** | Sync `wazero` Wasm pre-receive hooks (`HookHostABI`), `GitData.MergeRefs` / atomic Ref-CAS merges, `STRAVIN_CORE` drift events, Gate Temporal workflows | **Implemented** (`core` `v1.22.x` + `platform` `stravin-gate`) | [Core ⟷ Gate](core-gate.md) |
+| 5 | **Review ⟷ Run** | Check suites/runs via JetStream, inline annotations, live logs, idempotent re-run/cancel, Run Temporal workflows | **Implemented** (`platform` `stravin-review` + `stravin-run`) | [Review ⟷ Run](review-run.md) |
+| 6 | **Review ⟷ Gate** | Approval/policy eligibility snapshot, idempotent enqueue/dequeue API, JetStream queue feedback, Gate Temporal workflows | **Implemented** (`platform` `stravin-review` + `stravin-gate`) | [Review ⟷ Gate](review-gate.md) |
+| 7 | **Run ⟷ Gate** | Speculative merge-queue batch builds, JetStream verdicts bound to `(tree_oid, commit_oid, policy_version, app_id)`, fast cancel, Run & Gate Temporal workflows | **Implemented** (`platform` `stravin-run` + `stravin-gate`) | [Run ⟷ Gate](run-gate.md) |
+| 8 | **Review ⟷ Index** | PR diff code intelligence (go-to-def, find-refs, hover) and unified search (`/api/v1/search`) with RBAC filtering and lag fallback | **Implemented** (`platform` `stravin-review` + `stravin-index`) | [Review ⟷ Index](review-index.md) |
+| 9 | **Platform Events ⟷ External Webhooks** | `stravin-webhooks` subscribing to `stravin.*.>` JetStream streams for outbound machine-to-machine HTTPS delivery, KMS HMAC-SHA256 signing, SSRF isolation, DLQ/replay | **Implemented** (`platform` `stravin-webhooks`) | [External Webhooks](external-webhooks.md) |
+| 10 | **Platform Products ⟷ Stravin Auth** | `stravin-auth` standalone IAM/STS/RBAC, bounded nested orgs (`depth 0..3`), `IdentityProvider` + `DirectorySyncAdapter` seams (OIDC, SCIM 2.0, optional WorkOS), local JWKS + Valkey `jti` + dynamic SSH resolution, `STRAVIN_AUTH` events | **Implemented** (`core` `v1.19+` + `platform` `stravin-auth`; native SAML 2.0 TBD) | [Platform Auth](platform-auth.md) |
+| 11 | **Platform Events ⟷ Stravin Notify** | `stravin-notify` (parallel to `stravin-webhooks`) subscribing to `stravin.*.>` for human notifications: preferences, quiet hours, digests, `stravin-auth` RBAC filtering, `ChannelAdapter` delivery | **Implemented** (`platform` `stravin-notify`) | [Platform Notify](platform-notify.md) |
+| 12 | **Run ⟷ Runner / Actions (Artifacts & Cache)** | Dual-mode `STRAVIN_RUNTIME_URL` & `STRAVIN_CACHE_URL` wire API (local loopback vs. Geo-Ready Postgres + S3 multipart), `ref_scope`/pool isolation, `tar.zst`, `stravin-dev/actions` | **Implemented** (`platform` `stravin-run`/`stravin-runner` + `stravin-dev/actions`) | [Run Artifacts & Cache](run-artifacts-cache.md) |
 
 ### Intentionally Decoupled Pairs
 
@@ -111,8 +111,7 @@ All twelve interface specifications reuse the vocabulary, Cilium + app-level sec
 
 ### Internal Async Event Backbone (NATS JetStream) & Standard Event Envelope
 
-- **Implemented in Core v1.12.x:** `stravin-hook` (`cmd/stravin-hook`, `internal/hooks/async/dispatcher.go`) currently posts a flat push payload (`tenant_id`, `repo_id`, `ref`, `oid`, `pack_id`, `timestamp`) directly over HTTP `POST` with headers `X-Stravin-Event: push`, `X-Stravin-Signature-256: sha256=<hex>`, and `traceparent`.
-- **Proposed Platform Architecture (vNext — NATS JetStream):** All *internal* product-to-product async events publish to **NATS JetStream** (3- or 5-pod Raft-replicated `StatefulSet` + PVCs in Kubernetes; single `nats` container with volume in local Docker Compose). In Core `vNext`, `stravin-hook` is renamed to **`stravin-relay`**—a pure DynamoDB Streams -> NATS JetStream transactional outbox relay with zero Wasm and zero external HTTP delivery. Outbound machine-to-machine HTTP delivery and `X-Stravin-Signature-256` signing are handled exclusively by [Stravin Webhooks (`stravin-webhooks`)](external-webhooks.md), while human-facing notifications run in parallel in [Stravin Notify (`stravin-notify`)](platform-notify.md).
+- **Implemented (`stravin-dev/core` `v1.22.x` + `stravin-dev/platform`):** All *internal* product-to-product async events publish to **NATS JetStream** (single `nats -js` container in local Docker Compose; 3- or 5-pod Raft-replicated `StatefulSet` + PVCs in production Kubernetes is **TBD / Planned**). In Core, **`stravin-relay`** (which replaced `stravin-hook`) is a pure DynamoDB Streams -> NATS JetStream transactional outbox relay with zero Wasm and zero external HTTP delivery. Outbound machine-to-machine HTTP delivery and `X-Stravin-Signature-256` signing are handled exclusively by [Stravin Webhooks (`stravin-webhooks`)](external-webhooks.md), while human-facing notifications run in parallel in [Stravin Notify (`stravin-notify`)](platform-notify.md).
 
 **Canonical Subject Hierarchy:**
 
@@ -173,7 +172,7 @@ Headers:
 
 ### Status Labels Used Across All Pages
 
-Every contract in this section carries one of two explicit badges:
+Contracts in this section distinguish between implemented local-stack capabilities and remaining production/future extensions:
 
-- **Implemented in Core v1.12.x** — Exists in `stravin-dev/core` today; file paths and symbols match the live Go implementation.
-- **Proposed Core Extension (vNext)** or **Proposed Contract (vNext)** — Target interface specification for upcoming development; not yet implemented in `stravin-dev/core` or the upper product.
+- **Implemented (`stravin-dev/core` `v1.22.x` / `stravin-dev/platform`)** — Implemented and verified in the local Docker Compose stacks (`observability`, `core`, `platform`, `actions`).
+- **TBD / Planned (Production / Future Extension)** — Production Kubernetes / Cilium eBPF mesh deployment or future optional extensions (e.g., native SAML 2.0, `bundle-uri` S3 presigned opt-in) not yet built.

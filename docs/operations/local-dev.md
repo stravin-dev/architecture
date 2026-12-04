@@ -16,7 +16,7 @@ Start the three repositories in dependency order so the shared Docker networks (
     ```bash
     cd ../core && docker compose up -d
     ```
-3. **Platform (`stravin-dev/platform`):** Joins `core_stravin-net` and `stravin-obs`, starts Postgres, `postgres-exporter`, Temporal dev server, all 8 Platform services (`stravin-web`, `stravin-auth`, `stravin-review`, `stravin-run`, `stravin-gate`, `stravin-index`, `stravin-webhooks`, `stravin-notify`), and `platform-otel-collector`.
+3. **Platform (`stravin-dev/platform`):** Joins `core_stravin-net` and `stravin-obs`, starts Postgres, `postgres-exporter`, Temporal dev server (`--metrics-port 9091`), all 9 Platform services (`stravin-web`, `stravin-auth`, `stravin-review`, `stravin-run`, `stravin-runner`, `stravin-gate`, `stravin-index`, `stravin-webhooks`, `stravin-notify`), and `platform-otel-collector`.
     ```bash
     cd ../platform && docker compose up -d
     ```
@@ -46,7 +46,7 @@ Start the three repositories in dependency order so the shared Docker networks (
 Running against a high-fidelity local AWS emulator keeps the inner development loop fast, offline-capable, and deterministic:
 
 - **Zero cloud drift:** Every Stravin daemon talks to standard AWS SDK v2 clients pointed at Floci via `AWS_ENDPOINT_URL` rather than in-memory test doubles.
-- **Full write/read/compaction fidelity:** Developers exercise real S3 packfile uploads, DynamoDB `TransactWriteItems` Ref-CAS commits, DynamoDB Streams outbox delivery to `stravin-hook`, and KMS envelope encryption on a laptop.
+- **Full write/read/compaction fidelity:** Developers exercise real S3 packfile uploads, DynamoDB `TransactWriteItems` Ref-CAS commits, DynamoDB Streams outbox delivery to `stravin-relay` -> NATS JetStream, and KMS envelope encryption on a laptop.
 - **Reproducible failure injection:** Multi-region replication lag, `404 NoSuchKey` origin fallbacks, and `failover_epoch` transitions can be reproduced locally before touching production AWS accounts.
 
 ## Local Docker Compose Topology
@@ -61,7 +61,7 @@ flowchart TB
         Node["stravin-node (Warm NVMe Volume + wazero)"]
         Pack["stravin-pack (Compaction Worker)"]
         Ctrl["stravin-ctrl (Failover & Scrub :8083)"]
-        Hook["stravin-hook (Async Stream Consumer)"]
+        Relay["stravin-relay (DDB Streams -> NATS JetStream)"]
 
         Bootstrap["floci-init (One-shot Bucket/Table/KMS + demo,repo-1..repo-3 Seed)"]
         Floci[("Floci AWS Emulator (:4566)\nS3 (persistent) | DynamoDB | Streams | KMS")]
@@ -83,14 +83,14 @@ flowchart TB
         Node -->|"TransactWriteItems / Query"| Floci
         Pack -->|"Lease / Compact / GC"| Floci
         Ctrl -->|"Epoch / HeadObject Scrub"| Floci
-        Floci -.->|"DynamoDB Streams"| Hook
+        Floci -.->|"DynamoDB Streams"| Relay
         Bootstrap -.->|"Create Buckets, Tables, CMKs"| Floci
 
         Edge -.->|"OTLP/gRPC"| CoreOtel
         Node -.->|"OTLP/gRPC"| CoreOtel
         Pack -.->|"OTLP/gRPC"| CoreOtel
         Ctrl -.->|"OTLP/gRPC"| CoreOtel
-        Hook -.->|"OTLP/gRPC"| CoreOtel
+        Relay -.->|"OTLP/gRPC"| CoreOtel
     end
 
     Client --> Edge
@@ -104,7 +104,7 @@ Stravin Core depends on a tight, well-defined slice of AWS APIs. The table below
 | :--- | :--- | :--- |
 | **Amazon S3** | Immutable content-addressed `.pack`, `.idx`, `.midx`, `commit-graph`, and `.wasm` hook binaries under `{pack_sha256[0:2]}/{tenant_id}/{repo_id}/...`; strong regional read-after-write consistency. | Enable S3 on Floci with path-style addressing (`STRAVIN_S3_FORCE_PATH_STYLE=true`). Bootstrap container creates `git-objects-us-east-1` (and optional secondary `git-objects-us-west-2`) buckets. |
 | **Amazon DynamoDB** | Adaptive key-sharded tables (`PK`/`SK`), `TransactWriteItems` atomic Ref-CAS + Ref History + Pack Manifest commits, conditional expressions (`oid = :old_oid`, `attribute_not_exists(oid)`), and TTL on `Ref History`. | Bootstrap creates the `stravin-core` table with `PK` (String) and `SK` (String) plus TTL enabled on the `ttl` attribute. Daemons use standard AWS SDK v2 `TransactWriteItems` and `Query` calls against Floci. |
-| **DynamoDB Streams** | Transactional outbox emitting `Ref History` inserts to `stravin-hook` for Tier 2 asynchronous post-receive hooks and webhooks. | Enable `StreamSpecification` (`NEW_IMAGE`) on the `stravin-core` table at bootstrap. `stravin-hook` polls `DescribeStream`, `GetShardIterator`, and `GetRecords` directly from Floci. |
+| **DynamoDB Streams** | Transactional outbox emitting `Ref History` inserts to `stravin-relay` for `STRAVIN_CORE` NATS JetStream event publication. | Enable `StreamSpecification` (`NEW_IMAGE`) on the `stravin-core` table at bootstrap. `stravin-relay` polls `DescribeStream`, `GetShardIterator`, and `GetRecords` directly from Floci. |
 | **AWS KMS** | Envelope encryption data-encryption keys (DEKs) via `GenerateDataKey` and `Decrypt` for per-tenant secrets, webhook signing keys, and encrypted metadata. | Bootstrap creates a local symmetric KMS key and alias (`alias/stravin-local-dev`) in Floci, exposing its ARN to daemons via `STRAVIN_KMS_KEY_ID`. |
 | **Multi-Region Emulation** | S3 CRR + RTC lag, DynamoDB Global Tables (MREC) async replication, `404 NoSuchKey` origin fallback, and `failover_epoch` fencing. | Default single-region profile runs one Floci instance (`us-east-1`). Multi-region test scenarios run two regional Floci endpoints (`floci-region-a` and `floci-region-b`) bridged by two standalone Floci test sync tools (`floci-test-s3-sync` and `floci-test-ddb-sync`) as detailed in [Multi-Region Local Testing with Dual Floci](#multi-region-local-testing-with-dual-floci). |
 
@@ -295,7 +295,7 @@ Both tools live in `stravin-dev/core` under explicit Floci test prefixes so they
 | **`floci-test-s3-sync`** | `cmd/floci-test-s3-sync`, `internal/flocitest/s3sync` | Consumes Floci's native S3-to-SQS event notifications (`PutBucketNotificationConfiguration` for `s3:ObjectCreated:*` and optional `s3:ObjectRemoved:*`), waits `FLOCI_SYNC_LAG_DELAY`, then copies via `GetObject` -> `PutObject`. | Stamps `x-amz-meta-floci-replicated-from=<source_region>` on copied objects and skips events carrying the target region's marker; ignores `s3:TestEvent`. |
 | **`floci-test-ddb-sync`** | `cmd/floci-test-ddb-sync`, `internal/flocitest/ddbsync` | Polls DynamoDB Streams (`DescribeTable`, `DescribeStream`, `GetShardIterator`, `GetRecords`), waits `FLOCI_SYNC_LAG_DELAY`, then applies `INSERT`/`MODIFY` via `PutItem` and `REMOVE` via `DeleteItem`. | Stamps `_floci_rep_origin` and `_floci_rep_ts` (unix nanos); skips records originating from the target region; guards `PutItem` with `attribute_not_exists(#ts) OR #ts < :ts` for MREC last-writer-wins (LWW); suppresses recent `REMOVE` bounces in memory. |
 
-Because Go links only imported packages per binary and both tools have a dedicated build target, adding `floci-test-s3-sync` (including `service/sqs`) and `floci-test-ddb-sync` adds **zero bytes** and **zero dependencies** to the five production Stravin daemons (`stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-ctrl`, `stravin-hook`). Production daemons continue talking exclusively to standard AWS SDK v2 endpoints with no local-only conditionals.
+Because Go links only imported packages per binary and both tools have a dedicated build target, adding `floci-test-s3-sync` (including `service/sqs`) and `floci-test-ddb-sync` adds **zero bytes** and **zero dependencies** to the five production Stravin daemons (`stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-ctrl`, `stravin-relay`). Production daemons continue talking exclusively to standard AWS SDK v2 endpoints with no local-only conditionals.
 
 ### Multi-Region Bootstrap Additions
 
@@ -378,20 +378,20 @@ When a developer encounters an unsupported or incompatible AWS behavior in Floci
 3. **Submit Upstream PR to Floci:** Open a pull request against the upstream Floci repository implementing the missing behavior along with the parity tests. Link the upstream PR from the Stravin issue.
 4. **Pin Updated Floci Image:** Once the upstream PR is merged and published in a Floci release, update the pinned Floci image tag/digest in Stravin's Compose and CI manifests and remove any temporary tracking note.
 
-## `vNext` Platform Local Development Parity (Planned)
+## Platform Local Development Parity (Implemented)
 
-Per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md) and [ADR-0003](../adr/0003-platform-auth-and-sso-seam.md), daily local development stays 100% in **Docker Compose** as the upper platform layers and foundation services roll out—requiring **no Kubernetes cluster and no Cilium CNI** for day-to-day feature work:
+Per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md) and [ADR-0003](../adr/0003-platform-auth-and-sso-seam.md), daily local development runs 100% in **Docker Compose** across `observability`, `core`, and `platform`—requiring **no Kubernetes cluster and no Cilium CNI** for day-to-day feature work:
 
-- **Core Outbox & Event Bus (`stravin-relay` + `nats -js`):** Core renames `stravin-hook` (`v1.12.x`) to **`stravin-relay`** (pure DynamoDB Streams -> NATS JetStream relay) paired with a single `nats:2-alpine -js` container backed by a local Docker volume.
-- **Durable Workflows (`Temporal` for Run & Gate only):** A single `temporal server start-dev` container runs **Stravin Run** and **Stravin Gate** workflows locally. **Core**, **Review**, **Index**, **`stravin-webhooks`**, **`stravin-auth`**, and **`stravin-notify`** remain permanently Temporal-free.
-- **Auth & Optional SSO (`stravin-auth` + `--profile sso`):** A single `stravin-auth` container runs in standalone mode out of the box (pre-seeded dev accounts, PATs, SSH keys, `/.well-known/jwks.json`, Valkey `jti` deny-list—zero external IdP or WorkOS dependency). An optional `--profile sso` boots a local mock OIDC/SCIM provider to test enterprise SSO and instant SCIM deprovisioning locally.
-- **External Webhooks & Human Notifications (`stravin-webhooks` & `stravin-notify`):** Both run as lightweight Compose containers consuming the local `nats -js` streams (`STRAVIN_WEBHOOK_ALLOW_PRIVATE_NETWORKS=true` enables local webhook mock receivers; `stravin-notify` fans out In-App WS/SSE over local Valkey pub/sub).
-- **Local Kubernetes & Cilium Testing (OrbStack vs. `kind`):** **OrbStack Kubernetes** works well for validating Helm charts and `StatefulSet` manifests (NATS JetStream, Temporal), but ships a fixed CNI that cannot be swapped. When validating **Cilium eBPF** or `CiliumNetworkPolicy` rules locally, use **`kind` on OrbStack** with `disableDefaultCNI: true` and install Cilium into the `kind` cluster.
+- **Core Outbox & Event Bus (`stravin-relay` + `nats -js`):** Core ships **`stravin-relay`** (pure DynamoDB Streams -> NATS JetStream relay) paired with a single `nats:2-alpine -js` container backed by a local Docker volume.
+- **Durable Workflows (`Temporal` for Run & Gate only):** A single `temporal server start-dev --metrics-port 9091` container runs **Stravin Run** and **Stravin Gate** workflows locally (`stravin-runner` executes Docker-isolated jobs against `stravin-run` and `stravin-edge`). **Core**, **Review**, **Index**, **`stravin-webhooks`**, **`stravin-auth`**, and **`stravin-notify`** remain permanently Temporal-free.
+- **Auth & Optional SSO (`stravin-auth`):** `stravin-auth` runs in standalone mode out of the box (local passkeys/Argon2id accounts, PATs, SSH & GPG keys, `/.well-known/jwks.json`, Valkey `jti` deny-list, dynamic SSH resolution for `stravin-edge`—zero external IdP or WorkOS dependency), with OIDC/SCIM 2.0/WorkOS adapters ready when configured.
+- **External Webhooks & Human Notifications (`stravin-webhooks` & `stravin-notify`):** Both run as lightweight Compose containers consuming the local `nats -js` streams (`stravin-notify` fans out In-App WS/SSE over local Valkey pub/sub).
+- **Local Kubernetes & Cilium Testing (OrbStack vs. `kind`, TBD for Production):** **OrbStack Kubernetes** works well for validating Helm charts and `StatefulSet` manifests (NATS JetStream, Temporal), but ships a fixed CNI that cannot be swapped. When validating **Cilium eBPF** or `CiliumNetworkPolicy` rules locally, use **`kind` on OrbStack** with `disableDefaultCNI: true` and install Cilium into the `kind` cluster.
 
 ## Related Documents
 
 - [Telemetry & Observability](telemetry.md) — Local OTel Collector and Grafana LGTM stack wiring, trace correlation, and unit-test telemetry muting.
 - [Storage Layer: S3 & DynamoDB](../core/storage.md) — Production S3 key prefix layout, DynamoDB schema, and `TransactWriteItems` semantics.
-- [System Topology & Request Flows](../core/topology.md) — Service roles for `stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-ctrl`, and `stravin-hook` (`stravin-relay` in `vNext`).
-- [Server-Side Hooks](../core/hooks.md) — Tier 1 `wazero` hooks and Tier 2 DynamoDB Streams outbox consumed by `stravin-hook` (`v1.12.x`) / `stravin-relay` (`vNext`).
-- [ADR-0001: Platform Transport, Events & Webhooks](../adr/0001-platform-transport-events-webhooks.md) & [ADR-0003: Platform Auth & SSO Seam](../adr/0003-platform-auth-and-sso-seam.md) — `vNext` local Docker Compose parity and `kind` on OrbStack Cilium testing.
+- [System Topology & Request Flows](../core/topology.md) — Service roles for `stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-ctrl`, and `stravin-relay`.
+- [Server-Side Hooks](../core/hooks.md) — Tier 1 `wazero` hooks and Tier 2 DynamoDB Streams outbox consumed by `stravin-relay`.
+- [ADR-0001: Platform Transport, Events & Webhooks](../adr/0001-platform-transport-events-webhooks.md) & [ADR-0003: Platform Auth & SSO Seam](../adr/0003-platform-auth-and-sso-seam.md) — Local Docker Compose parity and `kind` on OrbStack Cilium testing.

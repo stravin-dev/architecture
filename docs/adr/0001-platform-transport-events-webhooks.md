@@ -1,6 +1,6 @@
 # ADR-0001: Platform Transport, Internal Events, External Webhooks, and Durable Workflows
 
-- **Status:** Proposed
+- **Status:** Accepted (Implemented in Local Stack; Production Kubernetes & Cilium eBPF Mesh TBD)
 - **Date:** 2026-11-24
 - **Scope:** Cross-product transport, service discovery, internal async event backbone, outbound customer webhooks, and durable workflow orchestration across **Stravin Core**, **Stravin Review**, **Stravin Run**, **Stravin Index**, **Stravin Gate**, and **Stravin Webhooks** (`stravin-webhooks`).
 

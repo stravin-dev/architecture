@@ -15,7 +15,7 @@ Stravin Core synthesizes patterns from GitHub's **Project Rubicon** and Cursor O
 ## Multi-Region System Topology
 
 !!! note "Local Emulation vs. Production Cloud Primitives"
-    In `stravin-dev/core` (`v1.12.x`), all five Go daemons, Valkey pack caching, and dual-region replication/failover run locally via Docker Compose + Floci. Production cloud ingress (**Route 53 latency routing / AWS Global Accelerator**) and **Cilium (eBPF)** sidecarless WireGuard/SPIFFE mTLS service mesh ([ADR-0001](../adr/0001-platform-transport-events-webhooks.md)) are **TBD / Planned (Production)**.
+    In `stravin-dev/core` (`v1.22.x`), all five Go daemons (`stravin-edge`, `stravin-node`, `stravin-pack`, `stravin-ctrl`, `stravin-relay`), Valkey pack caching, NATS JetStream event publishing, `stravin.core.v1.GitData` gRPC, and dual-region replication/failover run locally via Docker Compose + Floci. Production cloud ingress (**Route 53 latency routing / AWS Global Accelerator**) and **Cilium (eBPF)** sidecarless WireGuard/SPIFFE mTLS service mesh ([ADR-0001](../adr/0001-platform-transport-events-webhooks.md)) are **TBD / Planned (Production)**.
 
 ```mermaid
 flowchart TB
@@ -30,7 +30,7 @@ flowchart TB
         S3A[("S3 Bucket (Region A)")]
         DDBA[("DynamoDB (Region A)")]
         PackA["stravin-pack (Go Sharded Compactor)"]
-        HookA["stravin-hook (v1.12.x)\nstravin-relay -> JetStream (vNext)"]
+        RelayA["stravin-relay -> NATS JetStream"]
 
         EdgeA <--> ValkeyA
         EdgeA -->|"Rendezvous Hash (tenant, repo)"| NodeA
@@ -38,7 +38,7 @@ flowchart TB
         NodeA -->|"2. TransactWriteItems"| DDBA
         PackA <--> S3A
         PackA <--> DDBA
-        DDBA -.->|"DynamoDB Streams"| HookA
+        DDBA -.->|"DynamoDB Streams"| RelayA
     end
 
     subgraph RegionB["Region B (Secondary / HA)"]
@@ -70,8 +70,8 @@ flowchart TB
 Keeping Git operations at the packfile layer—rather than reimplementing Git's entire object graph engine—preserves full compatibility with standard Git internals. The control and data planes split into **five Go daemons** plus the **`stravin-admin` CLI**:
 
 1. **`stravin-edge` (Ingress, Pack Cache & Routing Proxy):**
-    - Terminates SSH (`golang.org/x/crypto/ssh`) and Smart HTTP (`net/http`), enforces authentication (`edge.StaticAuthenticator` in `v1.12.x`; local JWKS verification + Valkey `jti` deny-list off the synchronous hot path via [`stravin-auth`](../adr/0003-platform-auth-and-sso-seam.md) in `vNext`), authorization, and per-tenant ingress rate limits (`STRAVIN_RATE_LIMIT_RPS`, `STRAVIN_MAX_CONCURRENT_CLONES`), and resolves each repository's `META` / `home_region` (cached in memory with a short TTL, default `1s`).
-    - **Tiered Full-Clone Pack Response Cache (`internal/edge/pack_cache.go`):** Serves repeated full-clone Smart HTTP `upload-pack` responses strictly **after** authentication and authorization succeed. Uses **Valkey** (RESP2 hot tier, entries `<= 8 MiB`, `5m` default TTL, `allkeys-lfu` eviction) with **Floci/S3 spillover** (`pack-cache/v1/...`, entries `<= 64 MiB`) and in-process `singleflight` coalescing (`PackCacheCoordinator`) to prevent thundering herds.
+    - Terminates SSH (`golang.org/x/crypto/ssh`) and Smart HTTP (`net/http`), enforces authentication (`edge.StaticAuthenticator` fallback for standalone Core + local JWKS verification, Valkey `jti` deny-list, and dynamic SSH key resolution / per-repo RBAC via [`stravin-auth`](../adr/0003-platform-auth-and-sso-seam.md)), authorization (with hardened SSH scopes and closed HTTP 403/404 existence oracles), and per-tenant ingress rate limits (`STRAVIN_RATE_LIMIT_RPS`, `STRAVIN_MAX_CONCURRENT_CLONES`), and resolves each repository's `META` / `home_region` (cached in memory with a short TTL, default `1s`).
+    - **Tiered Full-Clone Pack Response Cache (`internal/edge/pack_cache.go`):** Serves repeated full-clone Smart HTTP `upload-pack` responses strictly **after** authentication and authorization succeed. Uses **Valkey** (RESP2 hot tier, entries `<= 8 MiB`, `5m` default TTL, `allkeys-lfu` eviction) with KMS-encrypted **Floci/S3 spillover** (`pack-cache/v1/...`, entries `<= 64 MiB`) and in-process `singleflight` coalescing (`PackCacheCoordinator`) to prevent thundering herds.
     - **Reads:** Routes cache misses locally via **rendezvous hashing** (Highest Random Weight) over healthy `stravin-node` instances in the client's nearest region.
     - **Writes:** When `local_region == home_region`, routes via rendezvous hashing to the primary `stravin-node` for `(tenant_id, repo_id)` (or `(tenant_id, repo_id, ref_shard)` for hot repositories) to maximize warm cache hits and minimize CAS retries. When `local_region != home_region`, transparently tunnels the Git wire stream over gRPC to `stravin-edge` in `home_region` (**Cilium eBPF** sidecarless WireGuard/SPIFFE mTLS + Cluster Mesh is **TBD / Planned** per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md)).
 2. **`stravin-node` (Stateless Virtual Replica):**
@@ -80,15 +80,16 @@ Keeping Git operations at the packfile layer—rather than reimplementing Git's 
     - Maintains a **versioned `META` cache** keyed by `RefVersion` and `ManifestVersion` so reads whose repository version has not advanced skip redundant DynamoDB shard scatter-gather queries.
     - Handles `git-receive-pack` (pure-Go pack streaming/indexing or sandboxed `git index-pack`) and concurrency-bounded, sandboxed `git-upload-pack`, intercepting ref advertisement and ref updates so **no local ref on disk is ever authoritative**.
     - Materializes missing repositories on demand (after node restart, autoscale, or failover) by reading the manifest from DynamoDB and pulling missing packs from S3.
+    - Exposes the internal `stravin.core.v1.GitData` gRPC service (`GetDiff`, `GetBlob`, `ListTree`, `ListRefs`, `GetCommitLog`, `InitRepo`, `MergeRefs`, `DeleteRef` including `refs/tags/*`) for platform services (`stravin-review`, `stravin-run`, `stravin-gate`, `stravin-index`, `stravin-web`) without cloning repositories.
     - Executes synchronous [Tier 1 WebAssembly hooks](hooks.md) overlapped with S3 pack uploads.
 3. **`stravin-pack` (Out-of-Band Maintenance Workers):**
     - Runs in an isolated compute pool so repacking never steals CPU or memory from live read/write `stravin-node` instances.
     - Claims sharded compaction leases in DynamoDB, merges small incoming push packs in multi-batch Tier-0 passes into consolidated packs, builds multi-pack-index (`.midx`) and `commit-graph` acceleration files, and runs delayed garbage collection.
 4. **`stravin-ctrl` (Failover & Integrity Controller):**
     - Maintains regional write leases, orchestrates `home_region` ownership transitions, increments `failover_epoch` fencing tokens, and runs post-failover S3 pack verification scrubs and ref rewinds via its authenticated HTTP admin API (`/v1/lease/*`, `/v1/epoch/advance`, `/v1/scrub`, `/v1/recovery/reconcile`).
-5. **`stravin-hook` (Async Outbox & Webhook Worker Pool):**
-    - Consumes DynamoDB Streams (`Ref History` `NEW_IMAGE` inserts), persists per-shard checkpoints in DynamoDB, decrypts webhook signing secrets via KMS, and delivers HMAC-SHA256-signed HTTP webhooks with exponential backoff and dead-letter queue (DLQ) recording off the `git push` path.
-    - *`vNext` rename:* Per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md), renamed to **`stravin-relay`** in `vNext`—a pure DynamoDB Streams -> NATS JetStream transactional outbox relay running zero Wasm and zero external HTTP webhooks (external delivery moves to `stravin-webhooks`).
+5. **`stravin-relay` (Async DynamoDB Streams -> NATS JetStream Outbox Relay):**
+    - Consumes DynamoDB Streams (`Ref History` `NEW_IMAGE` inserts), persists per-shard checkpoints in DynamoDB, and publishes Standard Async Event Envelopes (`stravin.core.<tenant_id>.<repo_id>.ref.updated` with `Nats-Msg-Id` deduplication and W3C `traceparent` headers) onto **NATS JetStream** (`STRAVIN_CORE`) completely off the `git push` path.
+    - Replaced `stravin-hook` per [ADR-0001](../adr/0001-platform-transport-events-webhooks.md): `stravin-relay` runs zero Wasm and sends zero external HTTP webhooks (outbound customer HTTP delivery lives in `stravin-webhooks` in `stravin-dev/platform`).
 6. **`stravin-admin` CLI (`cmd/stravin-admin`):**
     - Operational CLI for repository provisioning (`repo`), Tier 1 Wasm hook registration (`hook`), and Tier 2 webhook management (`webhook`).
 
