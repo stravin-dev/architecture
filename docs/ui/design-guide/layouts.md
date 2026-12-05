@@ -6,9 +6,9 @@ Every screen in the Stravin web shell composes from a small set of canonical lay
 
 | Layout / Section | Package Export | Responsive Behavior | Primary Screens |
 | :--- | :--- | :--- | :--- |
-| **`TwoColumnFilterLayout`** | `@stravin/ui` | `220px` left rail (`lg:w-[220px]`) + fluid main column; collapses to horizontal wrapping filter pills below `lg` (`1024px`) | Pull Requests list, Actions Runs list, Global Search, Notifications |
+| **`TwoColumnFilterLayout`** | `@stravin/ui` | `@container` + `@4xl` (`896px`): `220px` left rail + fluid main column; collapses below `896px` into a click-to-open full overlay with auto-close on selection and `Back` / `Escape` without changing | Pull Requests list, Actions Runs list, Global Search, Notifications |
 | **`FilterSidebar`** | `@stravin/ui` | Grouped filter links with count pills, active teal border/tint, and optional footer slot | Paired with `TwoColumnFilterLayout` |
-| **`SettingsShellLayout`** | `@stravin/ui` | Grouped left navigation rail + fluid settings form column; collapses into a `ResponsiveDrawer` switcher button below `lg` | User Settings (`/settings`), Org Settings, Repo Settings |
+| **`SettingsShellLayout`** | `@stravin/ui` | `@container` + `@4xl` (`896px`): grouped left navigation rail + fluid settings column; collapses below `896px` into a click-to-open full overlay with auto-close on selection and `Back` / `Escape` without changing | User Settings (`/settings`), Org Settings, Repo Settings |
 | **`OverviewRailLayout`** | Shell pattern | Fluid main column (`min-w-0 flex-1`) + fixed right metadata rail (`300px` at `>= 1440px`, `260px` at `1024px–1439px`); stacks below `1024px` | Repository Overview, Organization Overview, PR Detail |
 | **`SplitFileViewerLayout`** | Shell pattern | Collapsible left `FileTreePanel` + fluid code/preview/blame pane with breadcrumb & sticky file header | Repository blob viewer, tree navigation, blame view |
 | **`SectionHeader` + `SearchFilterBar` + `ListCard`** | `@stravin/ui` | Consistent `h2` + count badge + primary CTA, `h-8`/`h-9` search/filter toolbar, and bordered `ListCard` with header bar and divided rows | Repos, Pull Requests, Actions Runs, Sub-orgs, People |
@@ -19,8 +19,8 @@ Every screen in the Stravin web shell composes from a small set of canonical lay
 
 Use `TwoColumnFilterLayout` whenever a list screen needs scoped left-rail views (such as `Pull requests`, `Authored by me`, `Review requests`, or workflow filters) alongside a searchable `ListCard`.
 
-- **Desktop (`>= 1024px`)**: Fixed `220px` left `FilterSidebar` (`shrink-0`) separated by `gap-6` from the fluid main pane.
-- **Tablet & Mobile (`< 1024px`)**: Sidebar items collapse cleanly above the main pane without horizontal page overflow.
+- **Desktop (`>= 896px` / `@4xl`)**: Fixed `220px` left `FilterSidebar` (`shrink-0`) separated by `gap-6` from the fluid main pane (`min-w-0`).
+- **Tablet & Mobile (`< 896px`)**: Sidebar collapses into a compact trigger button above the main pane; clicking opens a full overlay with `Back` / `Escape` to close without changing and auto-closes upon selecting a filter.
 - **Active Item Styling**: Highlighted with `border-strata-teal/50 bg-accent-fg-subtle text-text-primary` and right-aligned monospace count badges.
 
 ### Live Capture: Pull Requests List
