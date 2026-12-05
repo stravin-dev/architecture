@@ -16,17 +16,52 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - name: Checkout architecture
+        uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Checkout stravin-dev/platform for @stravin/design-system
+        uses: actions/checkout@v7
+        with:
+          repository: stravin-dev/platform
+          path: platform
+
+      - name: Read Node/pnpm versions from platform/.tool-versions
+        id: tools
+        run: |
+          echo "node=$(awk '$1 == "nodejs" { print $2 }' platform/.tool-versions)" >> "$GITHUB_OUTPUT"
+          echo "pnpm=$(awk '$1 == "pnpm" { print $2 }' platform/.tool-versions)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: ${{ steps.tools.outputs.pnpm }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ steps.tools.outputs.node }}
+          cache: pnpm
+          cache-dependency-path: platform/web/pnpm-lock.yaml
+
+      - name: Install @stravin/design-system dependencies
+        run: pnpm --dir platform/web install --frozen-lockfile
+
+      - name: Build interactive @stravin/design-system playground
+        run: OUT_DIR="$GITHUB_WORKSPACE/docs/playground" pnpm --dir platform/web --filter @stravin/design-system build
+
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v10.4.0
         with:
           version-file: .tool-versions
 
-      - run: uv sync --frozen
+      - name: Install Zensical dependencies
+        run: uv sync --frozen
 
-      - run: uv run zensical build --strict
+      - name: Build Zensical documentation
+        run: uv run zensical build --strict
 
-      - uses: cloudflare/wrangler-action@v4
+      - name: Deploy to Cloudflare Workers
+        uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

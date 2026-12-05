@@ -3,7 +3,10 @@ site_name = "Stravin Architecture"
 site_description = "System architecture, design specs, RFCs, and ADRs for the Stravin platform."
 docs_dir = "docs"
 extra_css = ["assets/stylesheets/extra.css"]
-extra_javascript = ["assets/javascripts/diagram-panzoom.js"]
+extra_javascript = [
+  "assets/javascripts/diagram-panzoom.js",
+  "assets/javascripts/story-embed.js",
+]
 
 nav = [
   { "Overview" = "index.md" },
@@ -32,6 +35,12 @@ nav = [
   ] },
   { "UI Design" = [
     { "Overview & Shell" = "ui/index.md" },
+    { "Design Guide" = [
+      { "Overview & Catalog" = "ui/design-guide/index.md" },
+      { "Foundations (Tokens & Type)" = "ui/design-guide/foundations.md" },
+      { "Layouts & Sections" = "ui/design-guide/layouts.md" },
+      { "Component Catalog" = "ui/design-guide/components.md" },
+    ] },
     { "Profiles (User & Org)" = "ui/profiles.md" },
     { "Repository Overview (Code)" = "ui/repository-overview.md" },
     { "Pull Requests" = "ui/pull-requests.md" },
