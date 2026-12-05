@@ -1,4 +1,4 @@
-.PHONY: help install build serve check clean
+.PHONY: help install playground build serve check clean
 
 UV ?= uv
 PRE_COMMIT ?= pre-commit
@@ -8,6 +8,9 @@ help: ## Show available make targets
 
 install: ## Sync Python dependencies with uv
 	$(UV) sync
+
+playground: ## Build interactive @stravin/design-system playground into docs/playground
+	./scripts/build-playground.sh
 
 build: ## Build the Zensical static site in strict mode
 	$(UV) run zensical build --strict

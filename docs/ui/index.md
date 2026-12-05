@@ -5,6 +5,9 @@
 !!! info "Implementation Status (`stravin-dev/platform`)"
     The web UI shell, profiles, repository code browser, Pull Requests (`@pierre/diffs` + `@pierre/trees`), Actions & Workflows, global Search (`/search` + modal), and Settings are implemented in `stravin-dev/platform` (`web/apps/shell` + `web/packages/*`) backed by the Go BFF (`stravin-web`). Active navigation exposes `Code | Pull Requests | Actions | Settings` on repositories (`Merge Queue` and org `Teams` are hidden from active nav for now while their backend services remain implemented).
 
+!!! tip "Stravin UI Design Guide & Live Component Playground"
+    Explore the complete **[Stravin UI Design Guide](design-guide/index.md)**—including canonical **[Foundations (Tokens, Typography & Spacing)](design-guide/foundations.md)**, **[Layouts & Sections](design-guide/layouts.md)** with live web-app screenshots, and the interactive **[Component Catalog](design-guide/components.md)** powered by `@stravin/design-system`.
+
 ## Design Principles
 
 1. **Familiarity without Clutter:** Keep GitHub's proven mental model—a unified shell top header with an attached tab navigation bar (`Code | Pull Requests | Actions | Settings` on repositories; modifier-click and middle-click open tabs in a new browser tab), conversation/diff review, live workflow logs, and left-rail settings—so any engineer is productive in seconds. (`Merge Queue` and org `Teams` remain implemented in the backend but are hidden from active nav for now.)
