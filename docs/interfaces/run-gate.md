@@ -43,6 +43,7 @@ sequenceDiagram
 - **Mandatory App-Level Tenancy Check:** Cilium verifies workload identity, NOT `tenant_id`. Both Gate and Run MUST verify `tenant_id` in constant time in application code on every HTTP request and NATS JetStream message.
 - **Tamper-Evident Verdict Attestation & External `app_id` Binding ([ADR-0002](../adr/0002-external-runner-seam-and-oidc-auth.md)):** Every verdict event published by Run to `STRAVIN_RUN` carries `(tenant_id, repo_id, queue_entry_id, commit_oid, tree_oid, policy_version, app_id, check_name, conclusion)` (with optional detached attestation signature for high-assurance compliance policies). Gate rejects any verdict whose `tenant_id`, `repo_id`, `commit_oid`, `tree_oid`, `policy_version`, or `app_id` does not match its active speculative entry and policy allowlist. For Phase 2 external Checks API apps, each OIDC App installation is bound to an explicit `(tenant_id, repo_id, check_name_prefix)` allowlist matching an active `batch_run_id`.
 - **Pool Isolation & Run-Only `INFRA_ERROR` Boundary:** Gate builds execute exclusively on `protected`/`gate` runner pools—never on `untrusted-pr` pools. `INFRA_ERROR` classification is strictly **Run-only**; external Checks API callers can never self-assert `INFRA_ERROR` to trigger automated Gate front-of-queue requeues or merge-queue pauses.
+- **Trusted Workflow Provenance (vNext, [ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §2.1 A3):** Every check verdict attests `workflow_path`, `workflow_source` (`target_branch` | `pinned_sha` | `pr_head`), `workflow_source_oid` (the commit the definition was loaded from), `runner_pool`, and `trigger_event`. For PRs targeting a ruleset-protected ref, Run resolves **required** workflows from the target branch tip (or the pinned SHA), never from the PR head. A PR-modified copy of a required workflow may still run for feedback but is attested as `workflow_source: pr_head` and never satisfies the requirement. Fork PRs run on `untrusted-pr`; a maintainer's `Approve and run trusted checks` triggers target-branch definitions on the `protected` pool for direct merges.
 - **No Unbounded Runner Waste:** Gate's fast-cancel API (`POST /v1/gate-builds/{batch_run_id}/cancel`) is high-priority and bypasses normal rate limits so evicted speculative batches stop burning runner CPU within seconds. (Phase 2 BYO-CI external engines run in a degraded tier without `< 200 ms` runner-kill guarantees and rely on Gate's `timeout_seconds` and 30 s reconciliation backstop.)
 
 ## 4. Synchronous Interfaces
@@ -134,7 +135,7 @@ Published to stream `STRAVIN_RUN` with NATS headers `Nats-Msg-Id: <idempotency_k
     "policy_version": "pol_01JDE0...",
     "overall_verdict": "PASSED",
     "checks": [
-      {"name": "go-test-race", "run_id": "run_01JDF9...", "app_id": "stravin-run", "runner_pool": "gate", "conclusion": "success", "reused_from_tree_oid": false},
+      {"name": "go-test-race", "run_id": "run_01JDF9...", "app_id": "stravin-run", "runner_pool": "gate", "workflow_path": ".stravin/workflows/ci.yml", "workflow_source": "target_branch", "workflow_source_oid": "1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b", "check_binding_digest": "cbd_9a1f...", "conclusion": "success", "reused_from_tree_oid": false},
       {"name": "lint", "run_id": "run_01JDF8...", "app_id": "stravin-run", "runner_pool": "gate", "conclusion": "success", "reused_from_tree_oid": true},
       {"name": "e2e-smoke", "run_id": "run_01JDF9...", "app_id": "stravin-run", "runner_pool": "gate", "conclusion": "success", "reused_from_tree_oid": false}
     ]
@@ -146,10 +147,12 @@ Published to stream `STRAVIN_RUN` with NATS headers `Nats-Msg-Id: <idempotency_k
 
 ## 6. Shared Data Contracts & Identifiers
 
-- **Verdict Binding Tuple:** `(tenant_id, repo_id, tree_oid, commit_oid, policy_version, app_id)`.
-    - **Partitioned `tree_oid` Verdict Reuse ([ADR-0002](../adr/0002-external-runner-seam-and-oidc-auth.md)):** When `allow_tree_oid_reuse: true`, Run may satisfy a deterministic check using a prior passing run ONLY with identical `(tenant_id, repo_id, tree_oid, check_name, app_id, runner_pool, policy_version)` (e.g., when a commit is rebased onto `main` with an identical resulting tree), setting `reused_from_tree_oid: true`. Partitioning by `app_id`, `runner_pool`, and `policy_version` ensures `untrusted-pr` pools or lower-trust external apps can never poison or satisfy protected `gate` verdicts.
+- **Verdict Binding Tuple:** `(tenant_id, repo_id, tree_oid, commit_oid, policy_version, app_id)`. *vNext (ADR-0007 §7.3):* each check verdict binds to `(tenant_id, repo_id, tree_oid, commit_oid, check_binding_digest)` instead of the global `policy_version`, where `check_binding_digest = SHA-256(check_name, app_id, workflow_path, workflow_source, runner_pool_class)`. Editing an unrelated rule or ruleset no longer invalidates reusable verdicts or in-flight queue entries; changing a check's binding does.
+    - **Partitioned `tree_oid` Verdict Reuse ([ADR-0002](../adr/0002-external-runner-seam-and-oidc-auth.md)):** When `allow_tree_oid_reuse: true`, Run may satisfy a deterministic check using a prior passing run ONLY with identical `(tenant_id, repo_id, tree_oid, check_name, app_id, runner_pool, policy_version)` (vNext: `check_binding_digest` and `workflow_source_oid` replace `policy_version`) (e.g., when a commit is rebased onto `main` with an identical resulting tree), setting `reused_from_tree_oid: true`. Partitioning by `app_id`, `runner_pool`, and the binding ensures `untrusted-pr` pools or lower-trust external apps can never poison or satisfy protected `gate` verdicts.
     - Gate's policy may disallow `tree_oid` reuse for non-hermetic integration checks by setting `allow_tree_oid_reuse: false`.
 - **Overall Verdict Enum:** `PASSED` | `FAILED` | `INFRA_ERROR` | `TIMED_OUT` | `CANCELLED` (where `INFRA_ERROR` is strictly Run-only; external Checks API transient failures map to non-retrying conclusions such as `external_infra_error` or `failure` -> `FAILED`).
+- **Per-Check Conclusion Enum (vNext, ADR-0007):** `success` | `skipped` | `neutral` | `failure` | `timed_out` | `cancelled` | `action_required` | `stale` | `external_infra_error` | `infra_error` (Run-only). Gate maps `skipped` and `neutral` to pass per check (`allow_skipped` / `allow_neutral`, default `true`); Gate's `VerdictConclusion` adds `SKIPPED` and `NEUTRAL`.
+- **Check Status Query (vNext, ADR-0007):** `GET /v1/repos/{repo_id}/commits/{commit_oid}/checks` returns the latest conclusion plus provenance per `check_name`, and a monotonic `checks_state_rev` for the commit (bumped on any check-run state change), so Gate's merge executor can evaluate direct merges (no queue) on `head_commit_oid` and key its merge-box evaluation cache ([ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §4.7). Gate's NATS consumer also updates a lightweight Valkey `checks_state_rev` pointer per `(tenant_id, repo_id, commit_oid)` so warm `POST /v1/policies/evaluate` cache hits require 0 Run RPCs. Bursts of check completions (for example a 50-job matrix) reach Gate's cache through one coalesced invalidation, not one re-evaluation per job.
 
 ## 7. Failure Modes, Timeouts & Idempotency
 
@@ -168,6 +171,7 @@ Published to stream `STRAVIN_RUN` with NATS headers `Nats-Msg-Id: <idempotency_k
 - [ ] Publish `stravin.run.<tenant_id>.<repo_id>.gate_check.completed` and `gate_verdict.ready` to `STRAVIN_RUN` JetStream with `Nats-Msg-Id` and `traceparent` immediately on individual failures for fail-fast eviction.
 - [ ] Support `tree_oid` verdict reuse strictly partitioned by `(tenant_id, repo_id, tree_oid, check_name, app_id, runner_pool, policy_version)` and gated by `allow_tree_oid_reuse`.
 - [ ] Enforce Run-only `INFRA_ERROR` classification (mapping external Checks API transient errors to non-retrying `external_infra_error`/`failure`) and `(tenant_id, repo_id, check_name_prefix)` allowlists for external OIDC App installations.
+- [ ] Attest workflow provenance on every verdict, resolve required workflows from the target branch for protected targets, and bind verdicts to `check_binding_digest` (ADR-0007).
 
 ### Side B: Stravin Gate Build Checklist
 
@@ -175,12 +179,14 @@ Published to stream `STRAVIN_RUN` with NATS headers `Nats-Msg-Id: <idempotency_k
 - [ ] Bind durable JetStream consumer `gate-run-verdicts` on `STRAVIN_RUN` and call `/cancel` immediately whenever an entry is evicted or a speculative chain resets.
 - [ ] Poll `GET /v1/gate-builds/{batch_run_id}` as a staleness backstop for active queue entries.
 - [ ] Requeue (rather than evict) on `INFRA_ERROR` up to the configured retry budget.
+- [ ] Reject check runs whose provenance does not match the required binding (`CHECK_UNTRUSTED`), and accept `SKIPPED` / `NEUTRAL` per check (ADR-0007).
 
 ### Shared Contract-Test Fixtures
 
 - `fixtures/run-gate/speculative-build-pass.json` — Request, `202 Accepted`, and `STRAVIN_RUN` JetStream `gate_verdict.ready` (`PASSED`, including one `reused_from_tree_oid: true` check).
 - `fixtures/run-gate/fail-fast-cancel.json` — Early `gate_check.completed` (`failure`) JetStream message triggering `POST /v1/gate-builds/{id}/cancel`.
 - `fixtures/run-gate/infra-error-requeue.json` — `INFRA_ERROR` verdict fixture verifying non-blame requeue behavior.
+- `fixtures/run-gate/check-provenance-spoof.json` — A PR-head-modified `security-scan` workflow (`workflow_source: pr_head`) and a fork run on `untrusted-pr`, both rejected as `CHECK_UNTRUSTED`.
 
 ## Related Documents
 
