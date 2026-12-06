@@ -293,6 +293,7 @@ Direct `git push` (branches, tags, and push rulesets) hits `stravin-core` (`stra
 ## Related Documents
 
 - [Roadmap: PR Approvals, Rulesets & Audit Plan of Action](../roadmap/pr-approvals-and-rulesets.md)
+- [UI Design & Mockups: Rulesets, PR Approvals & Rule Insights](../ui/rulesets-and-approvals.md)
 - [Review ⟷ Gate Interface](../interfaces/review-gate.md)
 - [Core ⟷ Gate Interface](../interfaces/core-gate.md)
 - [Run ⟷ Gate Interface](../interfaces/run-gate.md)

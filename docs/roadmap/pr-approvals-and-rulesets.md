@@ -119,7 +119,7 @@ flowchart LR
 
 ### Phase 6: Web UI — Org/Repo Rulesets, Enhanced PR Merge Box & Rule Insights
 
-**Goal:** Expose all three ruleset categories and hierarchical inheritance cleanly in `stravin-web`.
+**Goal:** Expose all three ruleset categories and hierarchical inheritance cleanly in `stravin-web` matching the UI specifications and mockups in [Rulesets, PR Approvals & Rule Insights UI](../ui/rulesets-and-approvals.md).
 
 - **Settings (`platform/web/packages/settings/`):**
     - Replace the un-enforced `settings_json.rulesets` stub in `RepoSettingsPage.tsx` with live `stravin-gate` ruleset CRUD.

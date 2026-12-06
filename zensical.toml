@@ -45,6 +45,7 @@ nav = [
     { "Repository Overview (Code)" = "ui/repository-overview.md" },
     { "Pull Requests" = "ui/pull-requests.md" },
     { "Actions & Workflows" = "ui/actions-runs.md" },
+    { "Rulesets, Approvals & Audit" = "ui/rulesets-and-approvals.md" },
     { "Settings" = "ui/settings.md" },
   ] },
   { "Architecture Decision Records" = [
