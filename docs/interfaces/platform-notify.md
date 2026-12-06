@@ -158,7 +158,7 @@ When `stravin-auth` emits `stravin.auth.<tenant_id>.org.invite_created` (`auth.o
 | `STRAVIN_CORE` | `stravin.core.>` | `notify-core-fanout` | Watched release/tag pushes (`ref.updated` matching `refs/tags/*`) |
 | `STRAVIN_REVIEW` | `stravin.review.>` | `notify-review-fanout` | PR ready for review, review requested, `@mention`, PR approved, changes requested, comment posted |
 | `STRAVIN_RUN` | `stravin.run.>` | `notify-run-fanout` | CI check failed (`check.completed` with failure/timed_out conclusion) |
-| `STRAVIN_GATE` | `stravin.gate.>` | `notify-gate-fanout` | Merge-queue eviction (`entry.evicted`), atomic merge (`entry.merged`) |
+| `STRAVIN_GATE` | `stravin.gate.>` | `notify-gate-fanout` | Merge-queue eviction (`entry.evicted`), atomic merge (`entry.merged`), high-priority governance/audit alerts (`rule.bypassed`, `ruleset.enforcement_downgraded`, `audit.verification_failed`), and normal-priority governance events (`rule.exempted`, `audit.checkpoint`). `rule.evaluated` is machine-audit only and ignored by `stravin-notify`. |
 | `STRAVIN_AUTH` | `stravin.auth.>` | `notify-auth-fanout` | Security/auth alerts (`security.alert`), transactional org invitation emails (`org.invite_created`), instant session/digest purge (`principal.revoked`, `principal.role_changed`) |
 
 ### 5.2 Per-Channel Outbox & DLQ Isolation
@@ -166,6 +166,19 @@ When `stravin-auth` emits `stravin.auth.<tenant_id>.org.invite_created` (`auth.o
 - External channel deliveries (Email, Web Push, Slack, Teams, Discord) are published to **`STRAVIN_NOTIFY_OUTBOX`** (`stravin.notify.outbox.<channel>.<tenant_id>`) with `Nats-Msg-Id: <event_id>:<principal_id>:<channel>` so a slow SMTP relay or rate-limited Slack workspace cannot delay In-App Inbox writes or other channels.
 - Exhausted deliveries route to **`STRAVIN_NOTIFY_DLQ`** for operator inspection and metrics alerting.
 - W3C `traceparent` is extracted from inbound NATS headers and linked onto channel delivery spans via `SpanLinkFromTraceparent`.
+
+### 5.3 Gate Governance & Audit Alert Routing (ADR-0007 §4.6)
+
+`stravin-notify` classifies `STRAVIN_GATE` compliance events into three routing tiers:
+
+| Trigger Type | Priority & Quiet-Hours / Digest Behavior | Target Audience & RBAC Scope |
+| :--- | :--- | :--- |
+| `gate.rule.bypassed` | **High priority:** bypasses `mute`, digest batching, and quiet hours (when `allow_security_alerts` is enabled) | Scope owners / configured incident channels; filtered by `repo:read` RBAC on `repo_id` |
+| `gate.ruleset.enforcement_downgraded` | **High priority:** bypasses `mute`, digest batching, and quiet hours (when `allow_security_alerts` is enabled) | Owning scope admins/owners (`org` or `repo`); filtered by `repo:read` when repo-scoped |
+| `gate.audit.verification_failed` | **High priority:** bypasses `mute`, digest batching, and quiet hours (when `allow_security_alerts` is enabled) | Tenant security owners / operators (tenant-wide scope; `repo_id` omitted) |
+| `gate.rule.exempted` | **Normal priority:** respects user watch/mute preferences, quiet hours, and digest cadence | Optional scope subscribers; filtered by `repo:read` RBAC on `repo_id` |
+| `gate.audit.checkpoint` | **Normal priority:** respects user preferences, quiet hours, and digest cadence | Optional tenant compliance subscribers (tenant-wide scope) |
+| `gate.rule.evaluated` | **Not routed to human inbox** (machine-audit only; opt-in via [`stravin-webhooks`](external-webhooks.md)) | Dropped in `notify-gate-fanout` |
 
 ## 6. Shared Data Contracts & Identifiers
 
@@ -184,7 +197,7 @@ When `stravin-auth` emits `stravin.auth.<tenant_id>.org.invite_created` (`auth.o
 | **User removed from repo or SCIM-deactivated before delivery / digest flush** | `stravin-auth` RBAC check returns denied (or `principal.revoked` arrives); `stravin-notify` drops notification silently, purges pending digest items, and closes WS/SSE stream. Zero private data leaked. | Non-retryable security drop; audited in metrics. |
 | **Email / Push / Chat provider returns `429` or `5xx`** | Per-channel outbox worker respects `Retry-After` and retries with exponential backoff + jitter (`2 s` -> `10 s` -> `1 m` -> `5 m`, max 6 attempts). Circuit breaker trips per provider/tenant connector; exhaustions route to `STRAVIN_NOTIFY_DLQ`. In-App Inbox remains 100% available. | Per-attempt timeout: `10 s`. |
 | **Notification storm (e.g., 50 matrix CI failures or force-push flood)** | Coalesce burst events by `(principal_id, thread_key, trigger_type)` within a short debounce window (`15 s`) and enforce per-user channel rate limits (e.g., max 20 emails/hour before auto-switching to digest summary). | Lossless in In-App Inbox; bounded on external channels. |
-| **Quiet hours active for recipient** | In-App Inbox records the item silently (no popup); Email, Push, and Chat deliveries are held until quiet hours end, then re-checked against `stravin-auth` RBAC before dispatch. Critical `auth.security_alert` and transactional `auth.org.invite_created` emails bypass quiet hours and digest batching. | Re-evaluated at quiet-window exit (immediate for security/transactional events). |
+| **Quiet hours active for recipient** | In-App Inbox records the item silently (no popup); Email, Push, and Chat deliveries are held until quiet hours end, then re-checked against `stravin-auth` RBAC before dispatch. Critical `auth.security_alert`, `gate.rule.bypassed`, `gate.ruleset.enforcement_downgraded`, `gate.audit.verification_failed`, and transactional `auth.org.invite_created` alerts bypass quiet hours and digest batching. | Re-evaluated at quiet-window exit (immediate for security/governance/transactional events). |
 | **Duplicate internal JetStream event** | Deduplicated via `Nats-Msg-Id: <event_id>:<principal_id>:<channel>` and unique DB constraint on `(event_id, principal_id)` for inbox persistence. | At-least-once ingestion; effectively-once inbox state. |
 
 ## 8. Meet-in-the-Middle Bridge Checklist
