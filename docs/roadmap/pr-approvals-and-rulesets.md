@@ -133,8 +133,8 @@ flowchart LR
 
 ---
 
-## 3. Open Decisions to Confirm Before Merging This Plan
+## 3. Locked-In Defaults
 
-1. **Overlapping vs. Distinct Approvers Default:** When a repo has both *"1 `CODEOWNERS`"* and *"2 maintainers"*, should a code owner who is also a `maintainer` count toward both rules by default (with `distinct_from_codeowners: true` opt-in), or default to distinct? *(Recommended: overlapping default `false`, configurable per rule.)*
-2. **Stale Approval Dismissal on Identical-Tree Rebase:** Should `preserve_approvals_on_identical_tree` default to `false` (strict compliance: any new `commit_oid` dismisses) with opt-in `true` for fast-moving stacked PR teams? *(Recommended: `false` default, opt-in `true`.)*
-3. **Audit Log Hash Chaining:** Should per-repo SHA-256 hash chaining (`prev_event_hash` -> `event_hash`) be enabled by default on `gate.rule_evaluations` in Phase 4? *(Recommended: Yes — negligible write cost, high compliance value.)*
+1. **Overlapping vs. Distinct Approvers (`distinct_from_codeowners`):** Defaults to `false` (a code owner who also holds `min_role` counts toward both rules), configurable per rule (`true` enforces strict distinct approvers).
+2. **Stale Approval Dismissal on Identical Tree (`preserve_approvals_on_identical_tree`):** Defaults to `false` (any new `commit_oid` dismisses stale approvals when `dismiss_stale_reviews_on_push: true`), with opt-in `true` for teams that amend/squash without changing file contents.
+3. **Audit Log Hash Chaining:** Enabled by default on `gate.rule_evaluations` using a per-repo SHA-256 hash chain (`prev_event_hash` -> `event_hash`).
