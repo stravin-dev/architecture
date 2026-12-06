@@ -151,3 +151,4 @@ All six invariants are mandatory across Core, Review, Run, Gate, and Webhooks:
 - [Review ⟷ Run](../interfaces/review-run.md) — Phase 1 job-lease vs. Phase 2 Checks API, pool isolation, and external callback hardening.
 - [Run ⟷ Gate](../interfaces/run-gate.md) — Gate verdict tuple with `app_id`, partitioned `tree_oid` reuse, and Run-only `INFRA_ERROR`.
 - [External Webhooks](../interfaces/external-webhooks.md) — Phase 2 BYO-CI trigger delivery without embedded Git tokens and SSRF-hardened egress boundaries.
+- [Post-Quantum Cryptography (PQC) Readiness & Crypto-Agility](../security/post-quantum-readiness.md) — Normative crypto-agility rules, HNDL transport posture, and PQC migration waves for tokens, JWKS, and pod-to-pod mTLS.

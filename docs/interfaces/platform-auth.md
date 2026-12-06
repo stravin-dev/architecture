@@ -65,6 +65,7 @@ sequenceDiagram
 - **Sole Token Issuer Invariant:** `stravin-auth` is the **only** service that mints JWTs, PATs, and Git STS tokens trusted by Stravin services. External IdPs and optional brokers such as WorkOS (`workos.com`) authenticate or sync users into `stravin-auth` only and NEVER issue tokens accepted by Core, Review, Run, Index, Gate, Webhooks, or Notify.
 - **Directory Sync Scoping & Webhook Verification:** Each tenant's SCIM 2.0 bearer token is strictly bound to one `tenant_id`, hashed at rest (Argon2id/SHA-256), supports dual-token rotation, and can never read or modify principals outside its `tenant_id`. Optional WorkOS Directory Sync webhooks (`POST /v1/auth/dsync/workos/webhooks`) require per-tenant HMAC-SHA256 signature verification (`WorkOS-Signature` header) with timestamp replay-window enforcement (`<= 5m` skew) and constant-time MAC comparison before dispatching into `DirectorySyncAdapter`.
 - **Temporal-Free Service:** `stravin-auth` remains permanently Temporal-free (synchronous HTTP/gRPC + Valkey + NATS JetStream only).
+- **Post-Quantum Crypto-Agility:** JWKS issuance/verification (`alg`/`kid`, RFC 9864 `AKP`), token header size budgets (`>= 32 KB` ingress), and production pod-to-pod HNDL transport posture follow [Post-Quantum Cryptography (PQC) Readiness & Crypto-Agility](../security/post-quantum-readiness.md).
 
 ## 4. Synchronous Interfaces
 
