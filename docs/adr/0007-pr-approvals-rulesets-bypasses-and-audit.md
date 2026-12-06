@@ -208,9 +208,11 @@ Apply globally across **all refs** of targeted repositories (and their fork netw
 
 ---
 
-## 3. Scoped Bypasses & Break-Glass Controls
+## 3. Granular Per-Rule Bypasses & Bulk-Bypass Usability
 
-Each ruleset (Branch, Tag, or Push) defines an optional `bypass_actors[]` list:
+Bypass authority is enforced **per rule** (`gate.ruleset_rules`), never blindly across an entire ruleset. Granting a team permission to bypass `pull_request_approvals` never grants them permission to bypass `deletion` (deleting `main`), `non_fast_forward` (force-pushing), or `required_signatures`.
+
+### 3.1 Bypass Actor Entry
 
 ```json
 {
@@ -220,19 +222,32 @@ Each ruleset (Branch, Tag, or Push) defines an optional `bypass_actors[]` list:
 }
 ```
 
-### 3.1 Bypass Modes
+### 3.2 Bypass Modes
 
-| `bypass_mode` | Direct `git push` to Protected Ref | PR Merge Bypassing Unmet Rules | Audited in Rule Insights? |
+| `bypass_mode` | Direct `git push` / Ref Action | PR Merge Bypassing Unmet Rule | Audited in Rule Insights? |
 | :--- | :--- | :--- | :--- |
-| **`exempt`** | Allowed | Allowed without explicit bypass flag | Yes (recorded as `EXEMPT`) |
-| **`always`** | Allowed (with optional push option `-o bypass-reason="..."`) | Allowed with explicit `bypass: true` + `bypass_reason` | Yes (`BYPASSED` + real-time event) |
-| **`pull_request_only`** | **Blocked** (enforced in Core Wasm hook) | Allowed with explicit `bypass: true` + `bypass_reason` | Yes (`BYPASSED` + real-time event) |
+| **`exempt`** | Allowed for this rule | Allowed without explicit bypass flag | Yes (recorded as `EXEMPT`) |
+| **`always`** | Allowed for this rule (optional `-o bypass-reason="..."`) | Allowed with explicit `bypass_rule_ids[]` + `bypass_reason` | Yes (`BYPASSED` + real-time event) |
+| **`pull_request_only`** | **Blocked** (enforced in Core Wasm hook) | Allowed with explicit `bypass_rule_ids[]` + `bypass_reason` | Yes (`BYPASSED` + real-time event) |
 
-### 3.2 Multi-Ruleset & Hierarchy Bypass Semantics
+### 3.3 Per-Rule Ownership + Ruleset Bulk Default (Usability at Scale)
 
-- **Per-Ruleset Authorization:** If an operation fails rules in both a parent-org ruleset and a repo ruleset, the actor MUST be an authorized bypass actor on **every** failing ruleset.
-- **No Privilege Escalation Across Scopes:** A repository `admin` (or child-org `admin`) cannot bypass a parent-org ruleset unless that parent-org ruleset explicitly lists them in its own `bypass_actors[]`, and cannot edit that parent-org ruleset.
-- **Mandatory Justification:** Rulesets support `require_bypass_reason: bool` (default `true`). When enabled, any `bypass: true` merge or break-glass push requires a non-empty `bypass_reason` (max 1,000 chars) stored verbatim in the audit log.
+To keep administration ergonomic when a ruleset contains many rules while preserving strict per-rule isolation:
+
+- **Per-Rule `bypass_policy` (`inherit` | `override` | `none`):**
+    - **`override` (Explicit per-rule list):** The rule uses its own `bypass_actors[]` list (e.g., `pull_request_approvals` allows `@acme/release-eng` in `pull_request_only` mode, while `deletion` allows **only** `org_role:owner` or `none`).
+    - **`none` (Non-bypassable):** Explicitly blocks all bypasses for this rule (except `svc:stravin-gate` where required for merge execution), even if the ruleset defines a bulk default.
+    - **`inherit` (Opt-in to ruleset default):** Inherits the ruleset's `default_bypass_actors[]` template so admins do not have to re-enter the same actors on 10 rules.
+- **Explicit "Apply to All Rules" Action (With Visibility):** In the ruleset editor, an admin can apply a bypass actor to all rules in a ruleset via an explicit confirmation dialog listing every affected rule (and explicitly warning if high-risk rules like `deletion` or `non_fast_forward` are included, allowing them to stay pinned to `override`/`none`).
+
+### 3.4 Multi-Rule & Hierarchy Bypass Evaluation
+
+- **Per-Rule Intersection:** If an operation fails rules `{R1, R2, R3}` across one or more rulesets, the actor MUST be authorized to bypass **every** failing rule individually. If even one failing rule is `none` or excludes the actor, the operation is blocked.
+- **No Privilege Escalation Across Scopes:** A repository `admin` (or child-org `admin`) cannot bypass a rule in a parent-org ruleset unless that specific parent-org rule authorizes them, and cannot edit that parent-org ruleset.
+- **Explicit Runtime Acknowledgment ("Bypass All Failing Rules with Knowledge"):**
+    - On PR merge, the API accepts `bypass_rule_ids[]` (explicit list of failing rule IDs) or `bypass_all_failing: true` **paired with** the exact `evaluated_policy_digest` (and `acknowledged_rule_ids[]`) so a concurrent policy change or newly failing rule can never be bypassed accidentally.
+    - In the UI, the Bypass Modal displays **every failing rule by name and owning ruleset**; when multiple rules fail and the actor can bypass all of them, a single **"Bypass all N failing rules"** confirmation is available only after displaying the full itemized list and collecting `bypass_reason`.
+- **Mandatory Justification:** Rulesets support `require_bypass_reason: bool` (default `true`). Any `BYPASSED` merge or break-glass push requires a non-empty `bypass_reason` (max 1,000 chars) persisted verbatim alongside the exact `bypassed_rule_ids[]`.
 
 ---
 

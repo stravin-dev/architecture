@@ -32,8 +32,8 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts (`SettingsShe
     - **Branch / Tag Rulesets:** `Include` and `Exclude` `fnmatch` pattern chips (`~DEFAULT_BRANCH`, `release/*`, `refs/tags/v*`).
     - **Org / Parent-Org Rulesets:** Additional **Target Repositories** card supporting `~ALL`, explicit repository allowlists, repo-name globs, and repository custom properties (e.g., `tier=production`).
     - **Push Rulesets:** Global across all refs and forks (no ref-pattern card); exposes `file_path_restriction`, `max_file_path_length`, `file_extension_restriction`, and `max_file_size` rules.
-- **Scoped Bypass List Card:** Structured rows for `org_role`, `repo_role`, `team`, `user`, and `app` actors with mode pills (`Always` in Rivet Terracotta, `Pull request only` in Warning amber, `Exempt` in neutral) and a `Require bypass reason` toggle (default on).
-- **Composable Rules Stack:** Each rule is an independent card row with its own toggle and inline parameter chips—allowing teams to layer `code_owners_review` (1 per matched group), `pull_request_approvals` (2 `Maintainer+` with `Dismiss stale on push`, `Require last push approval`, `Distinct from CODEOWNERS: Off`, `Preserve on identical tree: Off`), `required_status_checks` (per-check `Skipped OK` vs `Must run` tags), and Tier 1 Wasm ref protection in one calm view.
+- **Ruleset Bypass Default & Per-Rule Overrides:** A ruleset defines an optional **Default Bypass List** (with an explicit **`Apply to all rules...`** bulk action that lists affected rules and warns on high-risk rules like `deletion` and `non_fast_forward`). Each individual rule displays a clear pill showing whether it **`Inherits default`**, defines a **`Per-rule override`** (e.g., `@acme/release-eng` allowed on `pull_request_approvals` only), or is pinned to **`No bypass`** (e.g., branch `deletion` and force pushes).
+- **Composable Rules Stack:** Each rule is an independent card row with its own toggle, per-rule bypass control, and inline parameter chips—allowing teams to layer `code_owners_review` (1 per matched group), `pull_request_approvals` (2 `Maintainer+` with `Dismiss stale on push`, `Require last push approval`, `Distinct from CODEOWNERS: Off`, `Preserve on identical tree: Off`), `required_status_checks` (per-check `Skipped OK` vs `Must run` tags), and Tier 1 Wasm ref protection in one calm view.
 
 ---
 
@@ -49,8 +49,9 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts (`SettingsShe
     - **Status Check Semantics:** Distinguishes `Passed`, `Skipped · Allowed` (passing), `Must run`, and `Failed` checks across both direct merges and merge-queue runs.
     - **Shadow Mode (`Evaluate`) Visibility:** Renders non-blocking `Evaluate-Fail` notices in muted warning styling so developers see upcoming policy changes before enforcement.
 - **Break-Glass Bypass Modal (`ModalDialog`):**
-    - Visible **only** when the signed-in principal is authorized to bypass **every** ruleset containing an unmet active rule.
-    - Displays the exact unmet rules, matched bypass authority (`Org Owner · Always`), mandatory **Bypass justification** textarea, and an explicit compliance notice stating that the bypass is hash-chained in **Rule Insights** and dispatched to Org Owners and configured SIEM webhooks.
+    - Visible **only** when the signed-in principal is authorized to bypass **every** individual failing active rule across all matched rulesets (non-bypassable rules disable bypass completely).
+    - Lists **every failing rule individually** with its owning ruleset, matched per-rule bypass authority, and an explicit **"Acknowledge & bypass all N failing rules"** confirmation (bound to `acknowledged_rule_ids[]` and `evaluated_policy_digest` so a newly failing rule can never be bypassed silently).
+    - Requires a non-empty **Bypass justification** textarea and shows an explicit compliance notice stating that the exact bypassed rule IDs are hash-chained in **Rule Insights** and dispatched to Org Owners and configured SIEM webhooks.
     - Primary destructive-emphasis confirmation button styled in Rivet Terracotta (`Confirm Bypass & Merge`).
 
 ---

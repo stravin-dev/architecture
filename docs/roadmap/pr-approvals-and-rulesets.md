@@ -62,8 +62,8 @@ flowchart LR
 **Goal:** Replace single-row `branch_policies` evaluation with additive **Repository + Organization + Parent-Organization** rulesets across **Branch**, **Tag**, and **Push** categories.
 
 - **Migrations (`platform/migrations/gate/`):**
-    - Create `gate.rulesets` (`scope_type: org | repo`, `scope_id`, `target_category: branch | tag | push`, `name`, `enforcement: active | evaluate | disabled`, `target_refs_json`, `target_repos_json`, `bypass_actors_json`, `require_bypass_reason`, `policy_version`).
-    - Create `gate.ruleset_rules` (`ruleset_id`, `rule_type`, `params_json`).
+    - Create `gate.rulesets` (`scope_type: org | repo`, `scope_id`, `target_category: branch | tag | push`, `name`, `enforcement: active | evaluate | disabled`, `target_refs_json`, `target_repos_json`, `default_bypass_actors_json`, `require_bypass_reason`, `policy_version`).
+    - Create `gate.ruleset_rules` (`ruleset_id`, `rule_type`, `params_json`, `bypass_policy: inherit | override | none`, `bypass_actors_json`).
     - Auto-migrate existing `gate.branch_policies` rows into repo-scoped active Branch rulesets.
 - **Gate Engine (`platform/internal/gate/`):**
     - Implement hierarchical resolver fetching all matching rulesets across `[root_org, parent_orgs..., direct_org, repo]` using `stravin-auth` `ancestor_ids` and matching `target_repos_json` (`~ALL`, explicit IDs, name globs, custom properties).
@@ -75,18 +75,18 @@ flowchart LR
     - Wire `stravin-review` direct-merge path (`enforceMergePolicy`) to call Gate's `POST /v1/policies/evaluate` (evaluating `stravin-run` head-commit checks when `merge_queue` is not enabled), removing the hard block on `len(RequiredChecks) > 0`.
 - **Exit Criteria:** Table-driven tests verify multi-level inheritance (root org + parent org + repo), layered approval rules (*1 `CODEOWNERS` + 2 maintainers* in both overlapping and `distinct_from_codeowners: true` modes), `SKIPPED` vs `FAILURE` vs `PENDING` checks, `evaluate` shadow mode, and direct-merge check verification.
 
-### Phase 3: Scoped Bypasses & Break-Glass Controls
+### Phase 3: Granular Per-Rule Bypasses & Break-Glass Controls
 
-**Goal:** Allow controlled, hierarchical bypasses for authorized roles, teams, users, and apps without weakening parent-org governance.
+**Goal:** Enforce bypass authority **per rule** (so bypassing an approval never bypasses branch deletion or force-push protection), while providing an explicit ruleset bulk-default helper and itemized "bypass all failing rules" confirmation for usability at scale.
 
 - **Gate Bypass Evaluator (`platform/internal/gate/`):**
-    - Evaluate `bypass_actors[]` per ruleset against `stravin-auth` effective role & team membership (`org_role`, `repo_role`, `team`, `user`, `app`).
-    - Enforce per-ruleset intersection: actor must be authorized to bypass **every** ruleset that has a failing `active` rule.
-    - Enforce `bypass_mode` (`exempt` | `always` | `pull_request_only`) and `require_bypass_reason`.
-    - Enforce edit authorization: only `admin`/`owner` at the ruleset's owning scope (or an ancestor org) can mutate `bypass_actors[]`.
+    - Resolve effective `bypass_actors[]` per rule (`inherit` from `ruleset.default_bypass_actors_json`, `override` with `rule.bypass_actors_json`, or `none`) against `stravin-auth` effective role & team membership (`org_role`, `repo_role`, `team`, `user`, `app`).
+    - Enforce per-rule intersection: actor must be authorized to bypass **every** individual failing `active` rule across all matched rulesets.
+    - Enforce `bypass_mode` (`exempt` | `always` | `pull_request_only`), `require_bypass_reason`, and `acknowledged_rule_ids[]` + `evaluated_policy_digest` freshness check so a newly failing rule can never be bypassed silently.
+    - Enforce edit authorization: only `admin`/`owner` at the ruleset's owning scope (or an ancestor org) can mutate ruleset defaults or per-rule `bypass_actors[]`.
 - **Review Merge API (`platform/internal/review/`):**
-    - Accept optional `bypass: bool` and `bypass_reason: string` on `POST /v1/repos/{repo_id}/pulls/{pr_id}/merge` and forward to Gate for authoritative authorization + audit recording.
-- **Exit Criteria:** Security tests prove a repo `admin` or child-org `admin` cannot bypass a parent-org ruleset unless explicitly listed, `pull_request_only` actors cannot bypass direct push, and missing `bypass_reason` is rejected with `422`.
+    - Accept optional `bypass_rule_ids[]` (or `bypass_all_failing: true` + `acknowledged_rule_ids[]` + `evaluated_policy_digest`) and `bypass_reason` on `POST /v1/repos/{repo_id}/pulls/{pr_id}/merge` and forward to Gate for authoritative per-rule authorization + audit recording.
+- **Exit Criteria:** Security tests prove bypassing `pull_request_approvals` does not bypass `deletion` or `non_fast_forward`, a repo/child-org `admin` cannot bypass a parent-org rule unless explicitly listed on that rule, `pull_request_only` actors cannot bypass direct push, stale `acknowledged_rule_ids[]` is rejected with `409 Conflict`, and missing `bypass_reason` is rejected with `422`.
 
 ### Phase 4: Compliance Auditability (Rule Insights) & Real-Time Alerts
 
@@ -111,7 +111,7 @@ flowchart LR
     - Forward Git push options (`-o bypass-reason=...`) into `wirePushContext` and `STRAVIN_CORE` `ref.updated` event envelopes.
 - **Stravin Gate (`platform/internal/gate/`):**
     - Build deterministic Tier 1 Wasm policy bundle compiler targeting Core's `"stravin"` `HookHostABI` v2 (`fail_mode: closed`), compiling:
-        - **Branch rules:** ref globs, `creation`, `update`, `deletion`, `non_fast_forward`, `required_linear_history`, `required_signatures`, `required_signoff`, commit/branch metadata patterns, and `always`/`exempt` bypass actor IDs.
+        - **Branch rules:** ref globs, `creation`, `update`, `deletion`, `non_fast_forward`, `required_linear_history`, `required_signatures`, `required_signoff`, commit/branch metadata patterns, and **per-rule** `always`/`exempt` bypass actor IDs (so e.g. `update` and `deletion` enforce independent bypass lists).
         - **Tag rules:** tag globs, `creation`, `update`, `deletion`, `non_fast_forward`, `required_signatures`, `tag_name_pattern`.
         - **Push rules:** `file_path_restriction`, `max_file_path_length`, `file_extension_restriction`, `max_file_size` using `diff_tree_v2` and blob size/chunk inspection.
     - Trigger automatic hook re-deploy on ruleset mutations (including ancestor org mutations affecting child repos) and record `direct_push` / `tag_push` bypass encounters from `STRAVIN_CORE` `ref.updated` events into `gate.rule_evaluations`.
