@@ -61,6 +61,9 @@ nav = [
     { "Full-Stack Build Waves" = "roadmap/full-stack-waves.md" },
     { "PR Approvals & Rulesets Plan" = "roadmap/pr-approvals-and-rulesets.md" },
   ] },
+  { "Security" = [
+    { "Post-Quantum Readiness" = "security/post-quantum-readiness.md" },
+  ] },
   { "Operations & Tooling" = [
     { "Local Development" = "operations/local-dev.md" },
     { "Telemetry & Observability" = "operations/telemetry.md" },

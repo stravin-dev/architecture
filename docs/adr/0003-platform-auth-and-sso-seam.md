@@ -204,3 +204,4 @@ Every external directory sync source plugs behind `DirectorySyncAdapter` and nor
 - [ADR-0001: Platform Transport, Internal Events, External Webhooks, and Durable Workflows](0001-platform-transport-events-webhooks.md) — Cilium eBPF mesh, NATS JetStream, `stravin-webhooks`, and Temporal boundaries.
 - [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](0002-external-runner-seam-and-oidc-auth.md) — External OIDC Apps, `commit_oid`-pinned Git tokens, Valkey `jti` deny-list, and SSRF-hardened JWKS egress.
 - [Product-Stack Interface Overview & Matrix](../interfaces/index.md) — System-wide topology, canonical identifiers, and shared auth conventions.
+- [Post-Quantum Cryptography (PQC) Readiness & Crypto-Agility](../security/post-quantum-readiness.md) — Algorithm-agile JWKS (`alg`/`kid`, RFC 9864 `AKP`), OIDC/WebAuthn/SSH key agility, and PQC migration waves.
