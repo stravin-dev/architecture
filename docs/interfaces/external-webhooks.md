@@ -110,7 +110,7 @@ Additional management endpoints:
 | `STRAVIN_CORE` | `stravin.core.>` | `webhooks-core-fanout` | Captures `ref.updated`, `repo.meta_updated`, `repo.deleted` |
 | `STRAVIN_REVIEW` | `stravin.review.>` | `webhooks-review-fanout` | Captures `pr.opened_or_updated`, `pr.approved`, `pr.eligibility_changed` |
 | `STRAVIN_RUN` | `stravin.run.>` | `webhooks-run-fanout` | Captures `check_suite.updated`, `check.completed` |
-| `STRAVIN_GATE` | `stravin.gate.>` | `webhooks-gate-fanout` | Captures `queue.updated`, `entry.evicted`, `entry.merged` |
+| `STRAVIN_GATE` | `stravin.gate.>` | `webhooks-gate-fanout` | Captures `queue.updated`, `entry.evicted`, `entry.merged`, `rule.evaluated` (opt-in), `rule.bypassed` (high), `rule.exempted`, `ruleset.enforcement_downgraded` (high), `audit.verification_failed` (high), `audit.checkpoint` |
 
 - **Per-Endpoint Isolation:** The fan-out worker does NOT perform external HTTP calls on the shared product consumer. Instead, it publishes one delivery job per matching `endpoint_id` to `STRAVIN_WEBHOOK_OUTBOX` (`stravin.webhooks.outbox.<tenant_id>.<endpoint_id>`) with `Nats-Msg-Id: <event_id>:<endpoint_id>`. Each active endpoint (or shard) consumes independently so a slow customer cannot stall other tenants.
 - **Trace Context:** `stravin-webhooks` extracts W3C `traceparent` from the inbound NATS header and links the outbound HTTP delivery span via `SpanLinkFromTraceparent`. Internal `traceparent` is optionally omitted or sanitized on outbound customer headers unless configured.
@@ -125,11 +125,25 @@ User-Agent: Stravin-Webhooks/1.0
 X-Stravin-Event: core.ref.updated
 X-Stravin-Event-ID: evt_01JDF8Z7Q2K9M4N6P8R0T2V4W6
 X-Stravin-Delivery: whdel_01JDF9B2C3D4E5F6G7H8J9K0L1
+X-Stravin-Priority: normal
 X-Stravin-Schema-Version: 1.0
 X-Stravin-Signature-256: sha256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
 ```
 
 The JSON body carries the public-safe projection of the Standard Async Event Envelope (`event_id`, `event_type`, `schema_version`, `occurred_at`, `tenant_id`, `repo_id`, `data`) with internal-only fields (such as internal cluster metadata) stripped.
+
+### 5.3 Gate Audit & Ruleset Governance Events (ADR-0007 §4.2, §4.3, §4.6)
+
+`stravin-webhooks` delivers the following compliance and governance events from `STRAVIN_GATE` to SIEM and compliance pipelines:
+
+| Event Type (`X-Stravin-Event`) | NATS Subject Pattern | Priority (`X-Stravin-Priority`) | Delivery Subscription Policy | Key `data` Fields |
+| :--- | :--- | :--- | :--- | :--- |
+| `gate.rule.evaluated` | `stravin.gate.<tenant>.<repo>.rule.evaluated` | `normal` | **Opt-in only** (excluded from `*` and `gate.*` wildcards; requires explicit `"gate.rule.evaluated"` in `events[]`) | `evaluation_id`, `decision_id`, `repo_id`, `target_category`, `target_ref`, `event_kind`, `source`, `actor_id`, `actor_kind`, `enforced_result`, `shadow_result`, `bypass_used`, `exempt_used`, `evaluated_policy_digest`, `chain_partition`, `chain_seq`, `event_hash` |
+| `gate.rule.bypassed` | `stravin.gate.<tenant>.<repo>.rule.bypassed` | `high` | Default-eligible (`*`, `gate.*`, or explicit) | `evaluation_id`, `decision_id`, `repo_id`, `target_ref`, `event_kind`, `actor_id`, `actor_kind`, `evaluated_policy_digest`, `bypassed_rules[]` (`ruleset_id`, `rule_id`, `rule_type`, `bypass_actor_id`, `bypass_mode`, `bypass_reason`), `chain_partition`, `chain_seq`, `event_hash` |
+| `gate.rule.exempted` | `stravin.gate.<tenant>.<repo>.rule.exempted` | `normal` | Default-eligible (`*`, `gate.*`, or explicit) | `evaluation_id`, `decision_id`, `repo_id`, `target_ref`, `event_kind`, `actor_id`, `actor_kind`, `exempted_rules[]`, `chain_partition`, `chain_seq`, `event_hash` |
+| `gate.ruleset.enforcement_downgraded` | `stravin.gate.<tenant>.<scope_id>.ruleset.enforcement_downgraded` | `high` | Default-eligible (`*`, `gate.*`, or explicit) | `scope_type`, `scope_id`, `ruleset_id`, `ruleset_name`, `policy_version`, `previous_enforcement`, `new_enforcement`, `reasons[]` (`enforcement_weakened`, `ruleset_deleted`, `bypass_list_grown`, `exempt_added`, `protect_codeowners_file_disabled`, `ruleset_dropped_by_mutation`), `dropped_ruleset_ids[]`, `mutation_action`, `actor_id`, `actor_kind` |
+| `gate.audit.checkpoint` | `stravin.gate.<tenant>._.audit.checkpoint` | `normal` | Tenant-wide (`repo_id: "*"` endpoints only) | `checkpoint_id`, `prev_checkpoint_id`, `hash_alg`, `sig_alg`, `kms_key_id`, `merkle_root`, `signature_b64`, `object_key`, `chain_count`, `chains[]` (`chain_id`, `table_name`, `scope_type`, `scope_id`, `chain_partition`, `from_seq`, `to_seq`, `head_hash`), `retain_until`, `created_at` |
+| `gate.audit.verification_failed` | `stravin.gate.<tenant>._.audit.verification_failed` | `high` | Tenant-wide (`repo_id: "*"` endpoints only) | `checkpoint_id`, `merkle_root`, `mode` (`incremental` \| `genesis`), `failure_count`, `failures[]` (`chain_id`, `table_name`, `scope_type`, `scope_id`, `expected_seq`, `actual_seq`, `expected_hash`, `actual_hash`, `reason`), `verified_at` |
 
 ## 6. Shared Data Contracts & Identifiers
 
