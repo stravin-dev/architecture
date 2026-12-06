@@ -12,7 +12,7 @@ This specification defines the meet-in-the-middle contract between **Stravin Aut
 | **External SSO (`IdentityProvider`: Phase 1 OIDC, Optional WorkOS SSO, Future SAML 2.0) & Directory Sync (`DirectorySyncAdapter`: Native SCIM 2.0, Optional WorkOS Directory Sync)** | **Stravin Auth** (`stravin-auth`) | IdP/broker protocol parsing, PKCE/state stores, WorkOS webhook HMAC verification, SAML XML verification, SSRF-hardened discovery/JWKS client |
 | **Sole STS token minting (service JWTs, user JWTs, `commit_oid`-pinned Git tokens), Valkey `jti` deny-list, coarse org/repo RBAC** | **Stravin Auth** (`stravin-auth`) | Private signing keys, RBAC assignment tables, directory group-to-role rules (WorkOS never mints tokens accepted by downstream products) |
 | **Local JWT verification (`/.well-known/jwks.json`) & sub-ms Valkey `jti` checks** | **Consuming Products** (`stravin-edge`, Review, Run, Index, Gate, Webhooks, Notify) | In-process JWKS cache, per-request token parser, constant-time `tenant_id` middleware |
-| **Domain-specific policies (Wasm hooks, branch protection / `CODEOWNERS`, runner pool isolation / leases)** | **Owning Products** (`stravin-node`, Gate, Run) | `HookHostABI` Wasm execution, `policy_version` bundles, Temporal runner leases |
+| **Domain-specific policies (Wasm hooks, branch protection / `CODEOWNERS`, runner pool isolation / leases)** | **Owning Products** (`stravin-node`, Gate, Run) | `HookHostABI` Wasm execution, native ruleset evaluation over Gate-published `PolicyData` (ADR-0007), Temporal runner leases |
 | **Pod-to-pod workload identity & transport encryption** | **Cilium eBPF Mesh** | WireGuard tunnels, SPIFFE certificates, `CiliumNetworkPolicy` eBPF maps |
 
 ## 2. Interaction Flow
@@ -337,7 +337,9 @@ Response (`200 OK`):
 - **`ExpandTeamMembers(tenant_id, team_ids[])`** returns current members with `actor_kind` for `CODEOWNERS` and `allowed_team_ids` evaluation.
 - **Signing-key resolution:** `POST /v1/auth/signing-keys/resolve` (by fingerprint or committer email) for Core's revocation-aware signing-key cache and Review's verifier; revocations publish `gpg_key.revoked` / `ssh_signing_key.revoked`.
 - **`audit:view` permission:** granted to scope `admin`/`owner` and to teams bound to an org or repo with the `audit:view` grant (for example infosec or auditor overlays with otherwise `read` access). It authorizes Rule Insights reads and exports only.
-- **Hot path:** Core never calls this endpoint per push; `stravin-edge` serves claims from the same Valkey-cached principal snapshot (TTL `<= 60 s`), evicted on `principal.revoked` and `principal.role_changed`.
+- **Hot path:** Core never calls this endpoint per push. `stravin-edge` serves claims from its Valkey-cached principal snapshot (TTL `<= 60 s`) under `auth:claims:{tenant_id}:{principal_id}:{claims_epoch}:{repo_id}`. On `principal.revoked` and `principal.role_changed`, `stravin-auth` runs one `INCR auth:claims_epoch:{tenant_id}:{principal_id}`, which orphans every repo entry for that principal in O(1) (no `SCAN`; orphaned entries expire by TTL).
+- **Bounded team claims:** `team_ids[]` in claims (and in the edge → node `x-stravin-principal-claims` header) lists only teams owned by the repository's org or its ancestors (the only teams that can satisfy a ruleset actor), capped at `128`; above the cap the claims carry `team_ids_truncated: true` and Core evaluates team-based actors as not satisfied (fail closed; the change can still land through a PR).
+- **Claims in scoped Core tokens (Valkey-free `stravin-node`):** when Review exchanges a user session for a scoped Core token used on a ref-write RPC (`CreateCommitAndUpdateRef`, `DeleteRef`, `MergeRefs`), `stravin-auth` embeds the same claims (`actor_kind`, `on_behalf_of`, per-scope `org_roles[]`, `repo_role`, bounded `team_ids[]`, `claims_epoch`) and caps the token lifetime at `60 s`. `stravin-node` verifies it against the cached Auth JWKS with no Valkey lookup and no Auth call.
 
 ## 5. Asynchronous Events & Streams
 
@@ -383,6 +385,7 @@ Example `principal.revoked` envelope:
 | **Canonical JWT Claims** | `iss`, `sub`, `aud`, `tenant_id`, `repo_id` (opt), `commit_oid` (opt), `ref_globs` (opt), `scopes`, `actor_kind` (opt, vNext), `on_behalf_of` (opt, agent tokens, vNext), `jti`, `rev_epoch`, `iat`, `exp` | Signed with `EdDSA` (Ed25519) or `ES256`; unknown claims ignored by readers |
 | **Valkey `jti` Deny-List Key** | `auth:jti:revoked:{tenant_id}:{jti}` | Value: `1`; TTL = remaining token lifetime (`<= exp - now`) |
 | **Valkey Principal Epoch Key** | `auth:rev_epoch:{tenant_id}:{principal_id}` | Monotonic integer; rejects any token whose `rev_epoch` is lower |
+| **Valkey Claims Epoch Key (vNext, ADR-0007)** | `auth:claims_epoch:{tenant_id}:{principal_id}` | Monotonic integer, `INCR` on `principal.revoked` and `principal.role_changed`; versions the edge claims cache key `auth:claims:{tenant_id}:{principal_id}:{claims_epoch}:{repo_id}` |
 
 ## 7. Failure Modes, Timeouts & Idempotency
 

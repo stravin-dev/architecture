@@ -2,7 +2,7 @@
 
 Stravin Settings keeps configuration approachable for both small standalone teams and enterprise organizations. Every settings page uses a single predictable left rail—`General`, `Access & SSO`, `Rules & Gate`, `Runner Pools & Apps`, `Webhooks`, `Notifications`—and progressive-disclosure cards that hide rarely changed tuning knobs behind sensible defaults.
 
-**`Rules & Gate`** groups `Rulesets`, `Merge Queue`, `CODEOWNERS`, and (organization scope only) `Custom Properties`, identically at root-org, sub-org, and repository scope ([Rulesets, PR Approvals & Rule Insights](rulesets-and-approvals.md)). Repository settings show ancestor-defined custom properties read-only. **Rule Insights** is deliberately **not** a settings page: it lives at `/{org_path}/-/insights/rules` and `/{org_path}/{repo}/-/insights/rules` so read-only auditors with `audit:view` can use it without admin access; the `Rules & Gate` group links to it.
+**`Rules & Gate`** groups `Rulesets`, `Merge Queue`, `CODEOWNERS`, and (organization scope only) `Custom Properties`, identically at root-org, sub-org, and repository scope ([Rulesets, PR Approvals & Rule Insights](rulesets-and-approvals.md)). Repository settings show ancestor-defined custom properties read-only. **Rule Insights** is deliberately **not** a settings page: it lives at `/{org_path}/-/insights/rules` and `/{org_path}/{repo}/-/insights/rules` so read-only auditors with `audit:view` can use it without admin access; the `Rules & Gate` group links to it. At **root-org** scope only, `Rules & Gate` also holds the audit-volume toggle **Record all passing pushes** (`audit_all_passed_pushes`, default off): when off, routine passing pushes to unprotected branches go to the cold audit archive instead of the chained Rule Insights log ([ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §4.1). Turning it on or off is recorded in the configuration audit log.
 
 !!! info "Durable Settings Persistence (`settings_json`)"
     User, organization, team, and repository settings persist in Geo-Ready PostgreSQL JSONB columns across reloads:
@@ -20,7 +20,7 @@ Stravin Settings keeps configuration approachable for both small standalone team
 ### Key Elements
 
 - **Protected Branch Card (`main`):** Clean toggle rows for requiring pull requests, minimum approvals, stale approval dismissal, required status check chips, and blocking force pushes/deletions.
-- **Explicit Core Enforcement Badge:** A subtle `Enforced on push` pill (`Badge variant="gate"`) communicates that branch protection is enforced by Stravin Core on every push, merge, and web edit—not merely in the UI. Implementation terms (Wasm, hook tiers) stay out of user-facing copy.
+- **Explicit Core Enforcement Badge:** A subtle `Enforced on push` pill (`Badge variant="gate"`) communicates that branch protection is enforced by Stravin Core on every push, merge, and web edit—not merely in the UI. The same pill sits at the right edge of the repository tab bar as the repository-level enforcement status (`Not enforced on push yet` in warning styling until the repository's Core cutover is live; [UI Visual Language](rulesets-and-approvals.md#visual-language)). Implementation terms (Wasm, hook tiers) stay out of user-facing copy.
 - **Stravin Gate (Merge Queue) Card:** Enables serialized merge queues with one toggle, exposing only the three everyday controls—**Speculative batch builds**, **Max batch size**, and **Merge method**—plus **`tree_oid` verdict reuse**.
 - **Progressive Disclosure:** Advanced parameters (queue timeouts, atomic stack grouping, `failover_epoch` fencing) stay collapsed by default under a single expandable footer row.
 
@@ -79,7 +79,7 @@ flowchart LR
 
 ## Product Interface Grounding
 
-- **Core ⟷ Gate:** Compiles rulesets into per-scope Core policy bundles enforced on every ref-write path, executes protected merges with Gate Merge Tokens, and manages speculative Gate refs ([Core ⟷ Gate](../interfaces/core-gate.md), [ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md)).
+- **Core ⟷ Gate:** Publishes rulesets as per-scope, data-only Core `PolicyData` enforced natively on every ref-write path, executes protected merges with Gate Merge Tokens, and manages speculative Gate refs ([Core ⟷ Gate](../interfaces/core-gate.md), [ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md)).
 - **Platform Auth (`stravin-auth`):** Defines standalone-first IAM and the pluggable `IdentityProvider` / `DirectorySyncAdapter` seams ([Platform Auth](../interfaces/platform-auth.md), [ADR-0003](../adr/0003-platform-auth-and-sso-seam.md)).
 - **External Webhooks & Platform Notify:** Separates machine-to-machine outbound webhook delivery from human-facing notification preferences and quiet hours ([External Webhooks](../interfaces/external-webhooks.md), [Platform Notify](../interfaces/platform-notify.md)).
 - **Implementation Tracking:** Organization member role guards and double-verified deletion controls are tracked under Wave 6 (`wave-6-org-repo-lifecycle`: `stravin-dev/platform#36`, `stravin-dev/platform#37`, `stravin-dev/platform#38`).

@@ -56,7 +56,7 @@ sequenceDiagram
 - **Mandatory App-Level Tenancy Check:** Cilium verifies workload identity, NOT `tenant_id`. Every Review and Gate API handler and JetStream consumer MUST verify `tenant_id` in constant time in application code.
 - **Actor Authorization:** Every enqueue, dequeue, and priority-override call carries `actor_id`. Gate independently verifies whether `actor_id` is authorized for elevated priority lanes (e.g., `priority: "emergency"`) against its own policy config rather than blindly trusting Review.
 - **Snapshot Integrity:** Review's eligibility snapshot is bound to exact `(pr_id, head_oid, evaluated_at)` pairs. If a PR receives a new push or an approval is revoked while queued, Review immediately publishes `stravin.review.<tenant_id>.<repo_id>.pr.eligibility_changed` to `STRAVIN_REVIEW` so Gate can evict the entry before merge.
-- **Separation-of-Duties Facts (vNext, ADR-0007):** Eligibility snapshots carry `author_id`, `initiator_id` (the human behind an agent-authored PR), `last_pusher_id`, and per-approval `actor_kind` and `commit_oid`. Gate re-reads the snapshot inside `DecideAndLand` immediately before landing; approvals are counted by Gate (logical staleness), and Review never physically dismisses approvals on push.
+- **Separation-of-Duties Facts (vNext, ADR-0007):** Eligibility snapshots carry `author_id`, `initiator_id` (the human behind an agent-authored PR), `last_pusher_id`, per-approval `actor_kind` and `commit_oid`, and a monotonic `review_state_rev` (bumped on any approval, review, thread, draft, or head change). Gate re-reads the snapshot inside `DecideAndLand` immediately before landing; approvals are counted by Gate (logical staleness), and Review never physically dismisses approvals on push.
 
 ## 4. Synchronous Interfaces
 
@@ -199,7 +199,7 @@ Idempotency-Key: acme:monorepo:merge:pr_01JDF8...:9f8e...
       "scope_path": "acme/eng",
       "category": "branch",
       "enforcement": "active",
-      "policy_version": "pv_01JE...",
+      "policy_version": 14,
       "rules": [
         {
           "rule_id": "rr_01JE...approvals",
@@ -222,7 +222,7 @@ Idempotency-Key: acme:monorepo:merge:pr_01JDF8...:9f8e...
 
 - `requirements[]` is the collapsed "By requirement" view with provenance; `rulesets[]` is the grouped view.
 - `viewer_can_bypass` / `not_bypassable_reason` drive the enabled or disabled **Bypass rules…** button.
-- Results are cached in Valkey keyed by `(pr_id, head_oid, evaluated_policy_digest)` and never written to `gate.rule_evaluations`.
+- Results are cached in Valkey under a **viewer-independent** key `(tenant_id, repo_id, pr_id, base_oid, head_oid, ruleset_set_version, review_state_rev, checks_state_rev)` (TTL `60 s`, invalidated on `review.pr.approved`, `review.pr.eligibility_changed`, Run check completion, `ruleset.*`, and `core.ref.updated`) and never written to `gate.rule_evaluations`. `evaluated_policy_digest` is an output of evaluation and is never part of the key. The cached value never contains viewer fields: `viewer_can_bypass`, `viewer_bypass_authority`, and `not_bypassable_reason` are computed per request as an in-memory overlay from the viewer's cached principal claims. Concurrent misses for one `(pr_id, head_oid)` share one evaluation (`singleflight`), and invalidation bursts are coalesced with a `250–500 ms` trailing window ([ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §4.7).
 
 ### 4.4 Error Shapes
 
@@ -235,6 +235,12 @@ Idempotency-Key: acme:monorepo:merge:pr_01JDF8...:9f8e...
 | `422` | `BYPASS_REASON_REQUIRED` | `require_bypass_reason` is set and `bypass_reason` is empty. |
 | `422` | `BYPASS_DISALLOWED_FOR_AUTHOR` | The actor is the PR author, initiator, or last pusher for an approval rule with `bypass_disallowed_for_author`. |
 | `503` | `GATE_UNAVAILABLE` | Review shows *"Merging is temporarily unavailable"* (fail closed). |
+
+### 4.5 Review: Eligibility Reads for the Merge Executor — *Proposed Contract (vNext, ADR-0007)*
+
+- `GET /v1/prs/{pr_id}/eligibility?head_oid=` returns the snapshot fields in §3 plus `review_state_rev`.
+- `POST /v1/prs/eligibility:batch` with `{"tenant_id", "repo_id", "items": [{"pr_id", "head_oid"}]}` (up to 50 items) returns one snapshot per item in one round trip. `DecideAndLand` uses it for every PR of a `FULL_STACK_ATOMIC` group and issues it in parallel with its Run and Auth reads, so stack lands never fetch per-PR snapshots one after another.
+- `CODEOWNERS` matches inside a snapshot come from Review's immutable match cache keyed by `(repo_id, codeowners_blob_oid, base_oid, head_oid)` over `GitData.ListChangedPaths` ([Core ⟷ Review](core-review.md) §4.2).
 
 ## 5. Asynchronous Events & Streams
 
@@ -289,7 +295,7 @@ Published to stream `STRAVIN_GATE` with `Nats-Msg-Id: <idempotency_key>` and W3C
 | :--- | :--- | :--- |
 | **Gate API unavailable** | Review disables "Add to Merge Queue" **and direct merge to ruleset-protected refs** with "Merging is temporarily unavailable" (fail closed, since Gate is the merge executor); PR browsing, comments, and CI checks stay fully operational. Merges to refs without active PR rules continue via Core `MergeRefs`. | Sync timeout: 3 s; no automatic retry on `422`. |
 | **Review misses `gate.entry.merged` event** | Durable `review-gate-events` JetStream consumer redelivers (with `STRAVIN_DLQ` capture on exhaustion); Core's `core.ref.updated` event + periodic `GET /v1/queues/entries/{queue_entry_id}` reconciliation converge PR state to `merged`. | Reconcile any PR in `merging` state for > 60 s. |
-| **Review crashes before publishing `review.pr.eligibility_changed`** | Before final `AtomicRefCAS`, Gate performs a fast `GET /v1/prs/{pr_id}/eligibility?head_oid=...` re-check if the snapshot is older than 5 minutes. | Re-check timeout: 1.5 s; fail-closed (evict) if Review reports invalid or unreachable past grace window. |
+| **Review crashes before publishing `review.pr.eligibility_changed`** | `DecideAndLand` **always** reads live eligibility (`GET /v1/prs/{pr_id}/eligibility?head_oid=...`, or `POST /v1/prs/eligibility:batch` for stacks) immediately before every land, regardless of snapshot age, so a missed event can never land a stale approval ([ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §0.2). | Re-check timeout: 1.5 s; fail-closed (evict or abort the land) if Review reports invalid or is unreachable. |
 | **Duplicate enqueue click** | Gate enforces idempotency on `Idempotency-Key` and rejects duplicate active entries for the same `pr_id` with `409 Conflict` returning the existing `queue_entry_id`. | Safe for client retries. |
 
 ## 8. Meet-in-the-Middle Bridge Checklist
@@ -298,7 +304,7 @@ Published to stream `STRAVIN_GATE` with `Nats-Msg-Id: <idempotency_key>` and W3C
 
 - [ ] Build deterministic eligibility snapshot builder bound to `(pr_id, head_oid, evaluated_at)` and bottom-to-top stack ordering with `merge_mode` (`FULL_STACK_ATOMIC` | `BOTTOM_UP_CASCADE`) and `stack_group_id`.
 - [ ] Publish `stravin.review.<tenant_id>.<repo_id>.pr.eligibility_changed` and `stravin.review.<tenant_id>.<repo_id>.pr.base_retargeted` (with `Nats-Msg-Id` and `traceparent`) to `STRAVIN_REVIEW`.
-- [ ] Expose `GET /v1/prs/{pr_id}/eligibility` with app-level `tenant_id` check for Gate's pre-merge freshness check.
+- [ ] Expose `GET /v1/prs/{pr_id}/eligibility` (with `review_state_rev`) and `POST /v1/prs/eligibility:batch` with app-level `tenant_id` checks for Gate's pre-land reads, backed by the immutable `CODEOWNERS` match cache over `ListChangedPaths` (ADR-0007).
 - [ ] Bind durable JetStream consumer `review-gate-events` on `STRAVIN_GATE`, close all PRs + clean intermediate branches on `FULL_STACK_ATOMIC`, and auto-retarget child PR `base_ref` on `BOTTOM_UP_CASCADE`.
 - [ ] Route merges to ruleset-protected refs through `POST /v1/merges` (forwarding bypass fields + `evaluated_policy_digest`), record `initiator_id`, and render `POST /v1/policies/evaluate` `requirements[]` / `rulesets[]` in the merge box (ADR-0007).
 
@@ -306,9 +312,10 @@ Published to stream `STRAVIN_GATE` with `Nats-Msg-Id: <idempotency_key>` and W3C
 
 - [ ] Implement idempotent `POST /v1/queues/entries`, `DELETE /v1/queues/entries/{id}`, `GET /v1/queues/entries/{id}`, and `POST /v1/policies/evaluate` (backed by Temporal merge-queue workflows and signals) with constant-time `tenant_id` checks.
 - [ ] Enforce `merge_mode: "FULL_STACK_ATOMIC"` (combined tip validation with `tree_oid` reuse + all-or-nothing atomic merge) and `merge_mode: "BOTTOM_UP_CASCADE"` (fast-forward merge of bottom PR when linear).
-- [ ] Bind durable JetStream consumer `gate-review-eligibility` on `STRAVIN_REVIEW` (handling both `pr.eligibility_changed` and `pr.base_retargeted`) and re-verify eligibility snapshots older than 5 minutes before executing Core `AtomicRefCAS`.
+- [ ] Bind durable JetStream consumer `gate-review-eligibility` on `STRAVIN_REVIEW` (handling both `pr.eligibility_changed` and `pr.base_retargeted`) and always re-read live eligibility (batched for stacks) inside `DecideAndLand` immediately before executing Core `AtomicRefCAS`.
 - [ ] Publish queue outcomes to `STRAVIN_GATE` and return structured `unmet_requirements[]` and `reason_code` values for clear PR timeline feedback.
-- [ ] Implement `POST /v1/merges` on the `DecideAndLand` executor (fresh facts, digest check, Merge Token, `policy_version` re-check, `AtomicRefCAS`, terminal audit row only on success) and the §4.4 error shapes (ADR-0007).
+- [ ] Implement `POST /v1/merges` on the `DecideAndLand` executor (parallel fresh-fact reads, digest check, speculative-commit reuse on queue lands, Merge Token, `policy_version` re-check, `AtomicRefCAS`, `LANDED` decision row + asynchronous chained audit append only on success) and the §4.4 error shapes (ADR-0007).
+- [ ] Serve `POST /v1/policies/evaluate` from the viewer-independent cache with the per-viewer bypass overlay and `singleflight` coalescing, meeting the ADR-0007 §8 budgets (`< 5 ms` p50 hit, `< 25 ms` p50 miss).
 
 ### Shared Contract-Test Fixtures
 

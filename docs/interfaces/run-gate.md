@@ -152,7 +152,7 @@ Published to stream `STRAVIN_RUN` with NATS headers `Nats-Msg-Id: <idempotency_k
     - Gate's policy may disallow `tree_oid` reuse for non-hermetic integration checks by setting `allow_tree_oid_reuse: false`.
 - **Overall Verdict Enum:** `PASSED` | `FAILED` | `INFRA_ERROR` | `TIMED_OUT` | `CANCELLED` (where `INFRA_ERROR` is strictly Run-only; external Checks API transient failures map to non-retrying conclusions such as `external_infra_error` or `failure` -> `FAILED`).
 - **Per-Check Conclusion Enum (vNext, ADR-0007):** `success` | `skipped` | `neutral` | `failure` | `timed_out` | `cancelled` | `action_required` | `stale` | `external_infra_error` | `infra_error` (Run-only). Gate maps `skipped` and `neutral` to pass per check (`allow_skipped` / `allow_neutral`, default `true`); Gate's `VerdictConclusion` adds `SKIPPED` and `NEUTRAL`.
-- **Check Status Query (vNext, ADR-0007):** `GET /v1/repos/{repo_id}/commits/{commit_oid}/checks` returns the latest conclusion plus provenance per `check_name`, so Gate's merge executor can evaluate direct merges (no queue) on `head_commit_oid`.
+- **Check Status Query (vNext, ADR-0007):** `GET /v1/repos/{repo_id}/commits/{commit_oid}/checks` returns the latest conclusion plus provenance per `check_name`, and a monotonic `checks_state_rev` for the commit (bumped on any check-run state change), so Gate's merge executor can evaluate direct merges (no queue) on `head_commit_oid` and key its merge-box evaluation cache ([ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §4.7). Bursts of check completions (for example a 50-job matrix) reach Gate's cache through one coalesced invalidation, not one re-evaluation per job.
 
 ## 7. Failure Modes, Timeouts & Idempotency
 

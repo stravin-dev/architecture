@@ -12,6 +12,7 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts and component
 | **Long provenance chains** | `Badge variant="neutral"` | Show the nearest two scopes, then `+N more` with a tooltip listing the full path (up to five org levels under ADR-0006 `max_depth`). |
 | **Enforced on push** | `Badge variant="gate"` (`--color-accent-gate`, Forged Steel) | `Enforced on push`. Tooltip: *"Stravin Core checks this rule on every push, merge, and web edit."* No user-facing copy mentions Wasm, tiers, or hooks. |
 | **Not enforced on push yet** (rollout) | `Badge variant="warning"` | `Not enforced on push yet` until the repository's Phase 4/6 cutover is live. |
+| **Repository enforcement status** (repo tab bar, right edge) | `Badge variant="gate"` / `Badge variant="warning"` | One repository-level pill: `Enforced on push` once this repository's Core cutover is live, `Not enforced on push yet` before it. It summarizes the repository's state; per-rule badges still say which rules run on push. |
 | **Active** | `Badge variant="success"` | `Active` |
 | **Evaluate (shadow)** | `Badge` styled with `--color-status-info` + `AlertBanner variant="info"` where explained | `Evaluate`. Never warning yellow: yellow means "pending, wait for it". |
 | **Disabled** | `Badge variant="neutral"` | `Disabled` |
@@ -41,10 +42,10 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts and component
 
 ### Key Elements
 
-- **Header Controls:** `Active | Evaluate | Disabled` segmented control, the ruleset's `policy_version` (with a note that every change is recorded in the configuration audit log), and a primary `Save ruleset` button. Saves send `If-Match`; a `412` shows `AlertBanner variant="warning"`: *"Someone else changed this ruleset. Review their changes and save again."*
+- **Header Controls:** `Active | Evaluate | Disabled` segmented control, the ruleset's `policy_version` revision number (for example `policy_version 14`, with a note that every change is recorded in the configuration audit log), and a primary `Save ruleset` button. The editor shows no digest: `evaluated_policy_digest` exists only for a PR evaluation (§3, §4). Saves send `If-Match`; a `412` shows `AlertBanner variant="warning"`: *"Someone else changed this ruleset. Review their changes and save again."*
 - **Evaluate impact preview:** switching an `Evaluate` ruleset to `Active` opens a confirmation showing *"Would have blocked N of the last 50 merges"* with links to those decisions (`shadow-impact` endpoint).
 - **Target Selector Card:**
-    - **Branch / Tag Rulesets:** `Include` and `Exclude` pattern chips (`~DEFAULT_BRANCH`, `release/*`, `v*`). Help text: *"`*` matches within one folder; `**` matches across folders."* Short forms are normalized to full refs on save.
+    - **Branch / Tag Rulesets:** `Include` and `Exclude` pattern chips (`~DEFAULT_BRANCH`, `release/*`, `v*`). The card header shows a `wildmatch` dialect chip. Help text: *"`*` matches within one folder; `**` matches across folders."* Short forms are normalized to full refs on save.
     - **Org Rulesets:** **Target Repositories** card with `~ALL`, explicit repositories, repository path globs (relative to this org, e.g. `eng/payments`), and governed custom properties (e.g. `tier=production`).
     - **Push Rulesets:** apply to all refs of targeted repositories (no ref-pattern card). Forks are governed only by their own matching rulesets.
 - **Default Bypass List:** an optional ruleset-level list used by rules set to `Inherits default`. The **`Apply to all rules…`** action opens a confirmation listing every affected rule and warning on `deletion`, `non_fast_forward`, and `required_signatures`. Actor pickers enforce the ADR-0007 scope rules: `Repo role` actors appear only on repository rulesets, teams are limited to teams owned at or above this scope, and `Exempt` is offered only for apps (with a required reason). The system merge principal is never listed.
@@ -56,8 +57,8 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts and component
 | `Block deletion` (`deletion`) | `Enforced on push` | `No bypass` |
 | `Require conversation resolution` | — (merge rule) | `Inherits default` |
 | `Allowed merge methods` (Squash, Fast-forward) | — (merge rule) | `Inherits default` |
-| `Code owners review` (1 per matched group, humans only) | — | `Custom: @acme/release-eng · PR only` |
-| `Pull request approvals` (2 `Maintainer+`, humans only, dismiss stale, require last-push approval) | — | `Inherits default` |
+| `Code owners review` (1 per matched group, humans only) | — | `Inherits default` |
+| `Pull request approvals` (2 `Maintainer+`, humans only, dismiss stale, require last-push approval) | — | `Custom: @acme/release-eng · PR only` |
 | `Required status checks` (`Skipped OK` / `Must run`, trusted source) | — | `No bypass` |
 
 - **Approval rule parameters:** chips for `Min approvals`, `Min role`, `Counts: Humans` (`eligible_principal_kinds`), `Dismiss stale on push`, `Require last-push approval`, `Exclude commit authors`, `Distinct from code owners`, and `Keep approvals on identical tree` (help text: *"Covers message amends and re-signing, not rebases."*).
@@ -81,13 +82,13 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts and component
 - **Merge CTA:** the normal `Merge` / `Add to merge queue` button stays `Button variant="primary"` (Strata Teal) and is disabled while any active rule fails.
 - **Bypass CTA (separate, never the primary button):** `Button variant="danger"` labeled `Bypass rules…`, shown to authorized actors only.
     - **Partially authorized:** when any failing rule is not bypassable by the viewer, the button renders **disabled** with an inline reason: *"Not bypassable: Root org · Block deletion. Contact acme admins."*
-    - **Authority copy:** the footer and the modal show the **same** per-rule authority (for example `Release Policy · Code owners review — via @acme/release-eng (PR only)`), computed from the effective per-rule bypass list.
+    - **Authority copy:** the footer and the modal show the **same** per-rule authority (for example `Main Branch Approvals & Checks · Pull request approvals — via @acme/release-eng (PR only)`), computed from the effective per-rule bypass list.
 - **Bypass Modal (`ModalDialog titleVariant="danger" size="md" placement="center"`):**
     - Opens with `AlertBanner variant="error"`: *"You're about to merge without meeting N required rules. This is recorded and your org owners are alerted."*
     - Lists **every failing rule** with its owning ruleset and the authority that permits the bypass.
-    - Shows the short `evaluated_policy_digest` and head commit it is bound to. If the PR or policy changes, submit returns `409` and the modal shows *"Requirements changed. Review the updated list."*
+    - Shows the short `evaluated_policy_digest` (`epd_` + first 12 hex characters, for example `epd_c91f4e82a0b3`) and the head commit it is bound to. If the PR or policy changes, submit returns `409` and the modal shows *"Requirements changed. Review the updated list."*
     - Requires a **Bypass reason** textarea (1–1,000 characters).
-    - Multi-rule bypass requires typing `bypass N rules` before the confirm button enables.
+    - Every bypass, including a single rule, requires typing `bypass N rule(s)` (for example `bypass 1 rule`) before the confirm button enables.
     - **Queue-aware actions:** with an active merge queue, the default confirm is `Bypass and add to queue` (`Button variant="danger"`). `Bypass queue and merge now` appears only when the viewer can also bypass the merge-queue rule.
 - **Gate outage:** merge controls disable with `AlertBanner variant="warning"`: *"Merging is temporarily unavailable."*
 
@@ -101,11 +102,12 @@ All screens compose from Stravin's canonical `@stravin/ui` layouts and component
 
 - **Route & access (outside Settings):** `/{org_path}/-/insights/rules` and `/{org_path}/{repo}/-/insights/rules` (ADR-0006 `/-/` convention), linked from the repository and organization tab bars for permitted viewers. Viewing requires the `audit:view` permission: scope `admin`/`owner`, or membership in a team bound to the scope with `audit:view` (for example an infosec or auditor team overlay with otherwise `read` access). Auditors never need admin or settings access.
 - **Layout:** `TwoColumnFilterLayout` + `FilterSidebar` saved views: **All**, **Bypasses**, **Exemptions**, **Failures**, **Push rejections**, **Evaluate**, **Config changes**. `SearchFilterBar` free-text (PR, commit, actor, ruleset, reason) plus `SelectMenu` filters for `Category` (`Branch` / `Tag` / `Push`), `Result` (`PASSED` / `FAILED` / `BYPASSED` / `EXEMPT`), `Evaluate` (`EVALUATE_PASSED` / `EVALUATE_FAILED`), `Ruleset`, actor kind, and time range. Empty results use `EmptyState`.
+- **What is listed:** every chained terminal decision (merges, queue lands, protected-ref writes, and every non-routine push outcome). Routine passing pushes to unprotected branches are kept in the cold audit archive, not this list, unless the root org turns on *Record all passing pushes* (`audit_all_passed_pushes`); the export dialog says so and can include the archive.
 - **Integrity header:** a `Badge variant="success"` reading `Chain verified · checkpoint ckpt_… · 5 min ago`, backed by the verifier job and anchored checkpoint. On a mismatch it becomes `Badge variant="danger"` `Verification failed` with an `AlertBanner variant="error"`. Never a static "verified" label.
 - **Export:** `Export CSV` and `Export JSON` are both `Button variant="secondary"`.
 - **Expandable Evidence Drawer:**
     - Left column: per-ruleset and per-rule outcomes (`PASSED`, `BYPASSED`, `EXEMPT`, `EVALUATE_FAILED`), approver role at evaluation and `actor_kind`, per-rule bypass actor, mode, and verbatim reason.
-    - Right column (monospace): `decision_id`, `head_oid → merged_commit_oid`, `author / initiator / last_pusher`, `evaluated_policy_digest`, `chain_partition:seq`, `event_hash` + `prev_event_hash`, and a W3C `trace_id` link.
+    - Right column (monospace): `decision_id`, `head_oid → merged_commit_oid`, `author / initiator / last_pusher`, `evaluated_policy_digest` (labelled `policy_digest`, short form `epd_…`), `chain_partition:seq`, `event_hash` + `prev_event_hash`, and a W3C `trace_id` link.
 - **Config changes view:** shows chained ruleset, bypass-list, property, rename, move, and default-branch changes with before/after diffs; enforcement downgrades are highlighted with `Badge variant="danger"`.
 
 ---
