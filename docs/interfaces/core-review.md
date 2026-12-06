@@ -9,7 +9,7 @@ This specification defines the contract between **Stravin Core** (bare Git stora
 | **Git objects, packs, refs, `default_branch`, `object_format`** | **Stravin Core** | S3 pack layout, DynamoDB `RS#s`/`RH#s`/`MS#m` sharding, `stravin-node` NVMe cache, `stravin-pack` compaction |
 | **PR lifecycle, review comments, approvals, stacked-diff topology (`base_ref` -> parent `head_ref`), draft state** | **Stravin Review** | Review SQL/document database, inline comment anchoring heuristics, UI notification preferences |
 | **PR synthetic/head refs (`refs/stravin/pr/{pr_id}/head`, `refs/stravin/pr/{pr_id}/merge`)** | **Stravin Core** (storage) / **Stravin Review** (lifecycle) | Core stores refs via Ref-CAS; Review decides when to create, update, retarget, or clean them up |
-| **Synchronous push guardrails (Tier 1 Wasm hooks)** | **Stravin Core** (execution) | `wazero` module cache, bulkhead semaphore; Review surfaces hook rejection messages to web-editor commits |
+| **Synchronous push guardrails (Tier 1 Wasm hooks)** | **Stravin Core** (execution on **every** ref-write path: receive-pack, `MergeRefs`, `DeleteRef`, `CreateCommitAndUpdateRef`) | `wazero` module cache, bulkhead semaphore; Review surfaces hook rejection messages to web-editor commits, merges, and deletions |
 
 ## 2. Interaction Flow
 
@@ -36,10 +36,11 @@ sequenceDiagram
     Node-->>Review: Changed paths, hunks, merge_base_oid
     Review->>Review: Re-anchor inline comments & update PR revision
 
-    opt Web UI Edit / PR Branch Update / Direct Merge (non-gated)
-        Review->>Edge: git-receive-pack or gRPC GitData.CreateCommitAndUpdateRef [vNext]
-        Edge-->>Review: Committed new_oid or REF_CONFLICT
+    opt Web UI Edit / PR Branch Update / Branch Deletion / Merge to a ref with no active PR rules
+        Review->>Edge: git-receive-pack or gRPC GitData.CreateCommitAndUpdateRef / DeleteRef / MergeRefs [hook chain runs]
+        Edge-->>Review: Committed new_oid, REF_CONFLICT, or hook REJECT
     end
+    Note over Review,Node: Merges to ruleset-protected refs go through Gate POST /v1/merges (see review-gate.md §4.2)
 ```
 
 ## 3. Auth, Tenancy & Trust Boundary
@@ -47,7 +48,7 @@ sequenceDiagram
 - **Cilium eBPF Transport & Network Policy:** Internal gRPC and HTTP calls between Review and Core traverse **Cilium (eBPF)** transparent WireGuard/SPIFFE mTLS with `CiliumNetworkPolicy` allowlists (zero sidecar proxy hop on Core's 256 MiB Git streams; `stravin-edge` retains Go HRW `(tenant_id, repo_id)` pinning via headless Kubernetes Service).
 - **Mandatory App-Level Tenancy Check:** Cilium verifies workload identity, NOT `tenant_id`. Every Core RPC/HTTP handler and every Review JetStream consumer MUST verify `tenant_id` in constant time in application code (matching `edge.AuthorizeTenant` in Core `v1.12.x`).
 - **Git Wire Operations (Implemented in Core v1.12.x):** Review authenticates to `stravin-edge` over Smart HTTP (`Authorization: Bearer <token>`) or SSH. Core `v1.12.x` enforces `edge.AuthorizeTenant` so a Review credential minted for `tenant_id=acme` can never read or write another tenant's repo.
-- **Scoped Service Tokens (Proposed Core Extension vNext):** Review exchanges end-user session identity for short-lived (5-minute) Core tokens containing `tenant_id`, `repo_id`, `actor_id` (original human/agent ID for audit and Wasm `PushContext.actor_id`), and `scopes` (`git:read`, `git:write:pr-refs`, `git:write`).
+- **Scoped Service Tokens (Proposed Core Extension vNext):** Review exchanges end-user session identity for short-lived (5-minute) Core tokens containing `tenant_id`, `repo_id`, `actor_id` (original human/agent ID for audit and Wasm `PushContext.actor_id`), `actor_kind`, `on_behalf_of` (agent sessions), and `scopes` (`git:read`, `git:write:pr-refs`, `git:write`). Core resolves the rest of the `PushContext` v3 principal claims (per-scope org roles, repo role, teams) itself ([Core ⟷ Gate](core-gate.md) §4.4); the Review service identity never stands in for the user in hook evaluation.
 - **Git Data Read API (Proposed Core Extension vNext):** Service-to-service gRPC over Cilium eBPF mTLS (or app-level TLS 1.3 mTLS locally via `RequireAndVerifyClientCert`, matching `internal/rpc/auth.go`), carrying signed service JWTs plus mandatory metadata `x-stravin-tenant-id`, `x-stravin-repo-id`, `x-stravin-actor-id`, and `traceparent`.
 - **Event Transport Auth:** In Core `v1.12.x`, direct HTTP webhooks are verified via `X-Stravin-Signature-256` (`async.VerifySignature`). In `vNext`, Review consumes from NATS JetStream over Cilium mTLS + scoped NATS credentials (`stravin.core.*.*.ref.updated`) and verifies envelope `tenant_id` against the subject token.
 
@@ -73,8 +74,8 @@ To render PR diffs, file browsers, blame, and stacked-diff base comparisons with
     - `ListRefs` — Lists repository branches and tags (`refs/heads/*`, `refs/tags/*`).
     - `GetCommitLog` — Walks commit history for commit logs, latest-touching file commits, and `stravin-review`'s file blame API (`GET /v1/catalog/repos/{org}/{repo}/blame`, walking up to 100 path-touching commits in `internal/review/blame.go`).
     - `InitRepo` — Initializes a repository in Core storage when created via `stravin-review`.
-    - `MergeRefs` — Performs server-side ref merges (`stravin-dev/core` `v1.20.0`).
-    - `DeleteRef` — Deletes branches and tags (`refs/heads/*`, `refs/tags/*`, `stravin-dev/core` `v1.21.0`–`v1.22.0`).
+    - `MergeRefs` — Performs server-side ref merges (`stravin-dev/core` `v1.20.0`). *Gap (ADR-0007):* currently skips the hook; vNext runs the hook chain (`operation: merge_refs`) and rejects ruleset-protected targets with `MERGE_TOKEN_REQUIRED` unless a Gate Merge Token is attached. Review uses it only for refs with no active PR rules.
+    - `DeleteRef` — Deletes branches and tags (`refs/heads/*`, `refs/tags/*`, `stravin-dev/core` `v1.21.0`–`v1.22.0`). *Gap (ADR-0007):* currently skips the hook; vNext runs the hook chain (`operation: delete_ref`) so branch and tag `deletion` rules apply.
 
 Reference Protobuf shape:
 
@@ -131,10 +132,11 @@ message DiffFileEntry {
 
 - **Pluggable Diff Renderer Metadata:** Every `DiffFileEntry` carries `mime_type`, `is_binary`, `old_blob_oid`, `new_blob_oid`, `old_size_bytes`, and `new_size_bytes` so Review's `DiffRenderer` registry ([Pull Requests UI](../ui/pull-requests.md), [ADR-0004](../adr/0004-frontend-stack-spa-go-bff.md)) can select code, image, binary fallback, or future renderers without extra metadata round-trips.
 - **Bounded On-Demand Blob Streaming (`hunks: []` + `GetBlob`):** Binary and non-text files always return `hunks: []` (and empty `unified_patch`) in the diff JSON/gRPC response—diff responses never base64-inflate binary payloads. When a lazy-loaded renderer (for example `ImageDiffRenderer`) needs file contents, `stravin-web` streams raw `old_blob_oid` / `new_blob_oid` bytes on demand via `GitData.GetBlob` with a bounded `max_bytes` limit and serves them with `X-Content-Type-Options: nosniff` and strict CSP.
+- **Complete Path Coverage for Policy (ADR-0007):** `CODEOWNERS` matching and Gate's Push-rule evaluation page `CompareDiff` with `page_token` until exhausted; they never stop at the default `max_files = 500` page. Above `100,000` changed paths, `code_owners_review` fails closed (`CODEOWNERS_DIFF_TOO_LARGE`).
 
 ### 4.3 Tier 1 Wasm Hook Rejection Surface — *Implemented in Core v1.12.x*
 
-When Review submits a commit (e.g., applying a suggested change or resolving a conflict in the UI), Core executes configured Tier 1 `wazero` Wasm hooks (`HookHostABI`). A `REJECT` verdict returns the hook's `message` and per-ref `ref_verdicts` over Git side-band stderr (or structured `FAILED_PRECONDITION` details on `CreateCommitAndUpdateRef`) so Review can render the exact guardrail violation inline.
+When Review submits a commit (e.g., applying a suggested change or resolving a conflict in the UI), deletes a branch or tag, or merges into a ref with no active PR rules, Core executes the configured hook chain (`HookHostABI`, `PushContext` v3 with the end user's claims). A `REJECT` verdict returns the hook's `message` and per-ref `ref_verdicts` over Git side-band stderr (or structured `FAILED_PRECONDITION` details on `CreateCommitAndUpdateRef`, `DeleteRef`, and `MergeRefs`) so Review can render the exact guardrail violation inline. `MERGE_TOKEN_REQUIRED` tells Review the target is ruleset-protected and the merge must go through Gate. Every rejection is also recorded as a Core `hook.verdict` event for Rule Insights.
 
 ### 4.4 Stacked PR Branch Resolution, Base Retargeting & Fast-Forward Ref Advancement — *Proposed Contract (vNext)*
 
@@ -200,6 +202,7 @@ Stravin supports first-class branch-on-branch stacked pull requests without hidd
 - [ ] Rename `stravin-hook` to `stravin-relay` and add NATS JetStream publisher targeting `stravin.core.<tenant_id>.<repo_id>.ref.updated` with `Nats-Msg-Id` = `idempotency_key` and additive fields (`prev_oid`, `ulid`, `epoch`, `actor_id`, `object_format`) (vNext).
 - [ ] Implement read-only `stravin.core.v1.GitData` gRPC service on `stravin-node` with constant-time app-level `tenant_id` authorization (vNext).
 - [ ] Support short-lived scoped tokens with `actor_id` forwarding to Wasm `PushContext` (vNext).
+- [ ] Run the hook chain on `MergeRefs`, `DeleteRef`, and `CreateCommitAndUpdateRef`, and require a Gate Merge Token for `MergeRefs` on ruleset-protected refs (vNext, ADR-0007).
 
 ### Side B: Stravin Review Build Checklist
 
@@ -207,6 +210,7 @@ Stravin supports first-class branch-on-branch stacked pull requests without hidd
 - [ ] Store `(tenant_id, repo_id, object_format)` on every PR; never hardcode 40-char SHA-1 assumptions.
 - [ ] Implement idempotent PR revision sync keyed by `(ref_name, ulid)`, branch-on-branch stack resolution (`base_ref` matching parent `head_ref`), and automatic `base_ref` retargeting on bottom-up fast-forward merges.
 - [ ] Restrict all Review-managed refs to `refs/stravin/pr/{pr_id}/*`.
+- [ ] Send merges to ruleset-protected refs to Gate (`POST /v1/merges`), page `CompareDiff` to completion for `CODEOWNERS`, and render hook rejections on merges and deletions (ADR-0007).
 
 ### Shared Contract-Test Fixtures
 

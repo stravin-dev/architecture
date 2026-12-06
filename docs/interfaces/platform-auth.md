@@ -297,6 +297,48 @@ sequenceDiagram
     Auth-->>Invitee: 200 OK (org membership active)
 ```
 
+### 4.10 Ruleset Principal Context, Signing Keys & Audit Access (ADR-0007) — *Proposed Contract (vNext)*
+
+[ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) needs scope-correct role facts so that nested-org monotonic inheritance can never become a bypass escalation:
+
+```http
+POST /v1/auth/principals/resolve-for-repo HTTP/1.1
+Host: stravin-auth.internal
+Content-Type: application/json
+Authorization: Bearer <service-jwt>
+
+{
+  "tenant_id": "acme",
+  "repo_id": "monorepo",
+  "principal_ids": ["usr_alice", "agt_01JE..."]
+}
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "org_ancestor_ids": ["org_acme", "org_eng"],
+  "principals": [
+    {
+      "principal_id": "usr_alice",
+      "actor_kind": "human",
+      "repo_role": "admin",
+      "org_roles": [{"org_id": "org_acme", "role": "read"}, {"org_id": "org_eng", "role": "owner"}],
+      "team_ids": ["team_payments_owners"],
+      "audit_view_scopes": ["org_eng"]
+    }
+  ]
+}
+```
+
+- **`org_roles[]` semantics:** for each org `O` in the repository's ancestor chain, `role` is `effective_org_role(principal, O)` = the maximum role from memberships and team bindings on `O` **or its ancestors only**. Roles on descendant sub-orgs, direct repo bindings, and repo-targeted `team_role_bindings` are excluded (they contribute only to `repo_role`, which keeps ADR-0006 `MAX(role)` semantics). This is what Gate and Core use to evaluate `org_role` bypass actors at a ruleset's owning scope.
+- **`actor_kind`:** `human` | `agent` | `app` | `service`. Agent tokens minted by `stravin-auth` carry an `on_behalf_of` claim naming the human who owns the agent session; Review records it as `pr.initiator_id`.
+- **`ExpandTeamMembers(tenant_id, team_ids[])`** returns current members with `actor_kind` for `CODEOWNERS` and `allowed_team_ids` evaluation.
+- **Signing-key resolution:** `POST /v1/auth/signing-keys/resolve` (by fingerprint or committer email) for Core's revocation-aware signing-key cache and Review's verifier; revocations publish `gpg_key.revoked` / `ssh_signing_key.revoked`.
+- **`audit:view` permission:** granted to scope `admin`/`owner` and to teams bound to an org or repo with the `audit:view` grant (for example infosec or auditor overlays with otherwise `read` access). It authorizes Rule Insights reads and exports only.
+- **Hot path:** Core never calls this endpoint per push; `stravin-edge` serves claims from the same Valkey-cached principal snapshot (TTL `<= 60 s`), evicted on `principal.revoked` and `principal.role_changed`.
+
 ## 5. Asynchronous Events & Streams
 
 `stravin-auth` publishes tenant-scoped security and revocation events to the **`STRAVIN_AUTH`** NATS JetStream stream (`stravin.auth.>`):
@@ -304,7 +346,8 @@ sequenceDiagram
 | Subject Pattern | Event Type | Consumers | Purpose |
 | :--- | :--- | :--- | :--- |
 | `stravin.auth.<tenant_id>.principal.revoked` | `auth.principal.revoked` | Core (`stravin-edge`), Review, Run, Index, Gate, Webhooks, Notify | Instant session/PAT/SSH cache eviction, WS/SSE disconnect, pending digest cancellation |
-| `stravin.auth.<tenant_id>.principal.role_changed` | `auth.principal.role_changed` | Review, Index, Gate, Notify | Invalidate cached repo/org role snapshots after RBAC or SCIM group update |
+| `stravin.auth.<tenant_id>.principal.role_changed` | `auth.principal.role_changed` | Core (`stravin-edge` claims cache), Review, Index, Gate, Notify | Invalidate cached repo/org role snapshots and ruleset principal claims after RBAC or SCIM group update |
+| `stravin.auth.<tenant_id>.gpg_key.revoked` / `ssh_signing_key.revoked` | `auth.gpg_key.revoked` / `auth.ssh_signing_key.revoked` | Core (`stravin-node` signing-key cache), Review | Evict signing keys so `required_signatures` stops accepting them within seconds (ADR-0007) |
 | `stravin.auth.<tenant_id>.security.alert` | `auth.security.alert` | Notify, Webhooks (optional audit) | Trigger user/admin notifications (new PAT, passkey removed, SSO config changed, suspicious login) |
 | `stravin.auth.<tenant_id>.org.invite_created` | `auth.org.invite_created` | Notify | Deliver immediate transactional organization invitation email (accept URL, org, inviter, role, expiry) |
 | `stravin.auth.<tenant_id>.org.deleted` | `auth.org.deleted` | Core, Review, Index, Webhooks, Notify | Cascade deletion to all repositories in the deleted organization (platform metadata and Core Git storage) |
@@ -337,7 +380,7 @@ Example `principal.revoked` envelope:
 | `principal_id` | `usr_<ulid>` \| `svc_<ulid>` \| `app_<ulid>` | Canonical subject (`sub`) for humans, internal services, and external OIDC Apps |
 | `idp_id` | `idp_<ulid>` | Unique external IdP configuration ID scoped to `tenant_id` |
 | `jti` | `jti_<ulid>` | Unique JWT ID used for replay protection and Valkey revocation |
-| **Canonical JWT Claims** | `iss`, `sub`, `aud`, `tenant_id`, `repo_id` (opt), `commit_oid` (opt), `ref_globs` (opt), `scopes`, `jti`, `rev_epoch`, `iat`, `exp` | Signed with `EdDSA` (Ed25519) or `ES256`; unknown claims ignored by readers |
+| **Canonical JWT Claims** | `iss`, `sub`, `aud`, `tenant_id`, `repo_id` (opt), `commit_oid` (opt), `ref_globs` (opt), `scopes`, `actor_kind` (opt, vNext), `on_behalf_of` (opt, agent tokens, vNext), `jti`, `rev_epoch`, `iat`, `exp` | Signed with `EdDSA` (Ed25519) or `ES256`; unknown claims ignored by readers |
 | **Valkey `jti` Deny-List Key** | `auth:jti:revoked:{tenant_id}:{jti}` | Value: `1`; TTL = remaining token lifetime (`<= exp - now`) |
 | **Valkey Principal Epoch Key** | `auth:rev_epoch:{tenant_id}:{principal_id}` | Monotonic integer; rejects any token whose `rev_epoch` is lower |
 
@@ -366,6 +409,7 @@ Example `principal.revoked` envelope:
 - [ ] Write `jti` revocations and `rev_epoch` to Valkey and publish `stravin.auth.<tenant_id>.principal.revoked` on SCIM deactivation, suspension, or role downgrade.
 - [ ] Serve `/.well-known/jwks.json`, `/v1/auth/sts/exchange`, `/v1/auth/ssh/resolve`, and `/v1/auth/rbac/filter`.
 - [ ] Enforce unified personal/multi-member org lifecycle (`POST /v1/orgs`, atomic last-owner protection, double-verified `DELETE /v1/orgs/{org}` emitting `auth.org.deleted`, and email-verified single-use org invitations emitting `auth.org.invite_created`).
+- [ ] Serve `POST /v1/auth/principals/resolve-for-repo` with per-scope `org_roles[]` (owning org + ancestors only), `ExpandTeamMembers`, signing-key resolution + revocation events, `on_behalf_of` agent claims, and the `audit:view` grant (ADR-0007).
 
 ### Side B: Consuming Platform Services (`Core`, `Review`, `Run`, `Index`, `Gate`, `Webhooks`, `Notify`)
 
@@ -381,3 +425,4 @@ Example `principal.revoked` envelope:
 - `fixtures/platform-auth/dirsync-workos-scim-equivalence.json` — Verifies that an HMAC-signed WorkOS `dsync.user.deleted` webhook (`POST /v1/auth/dsync/workos/webhooks`) produces the exact same Valkey `jti` / `rev_epoch` revocation mutations and `stravin.auth.<tenant_id>.principal.revoked` JetStream event as a native SCIM `DELETE /scim/v2/Users/{id}` request (plus invalid-signature and stale-timestamp `401` rejection cases).
 - `fixtures/platform-auth/sso-unverified-email-reject.json` — `ExternalIdentityAssertion` vectors verifying `409 ACCOUNT_LINK_REQUIRED` when `email_verified=false` or unlinked local account exists.
 - `fixtures/platform-auth/ssrf-blocked-oidc-issuers.json` — Private IPv4/IPv6, loopback, `169.254.169.254`, and DNS-rebinding IdP discovery/JWKS URLs verifying fail-closed rejection.
+- `fixtures/platform-auth/per-scope-org-roles.json` — A child-org `owner` resolving to `read` (not `owner`) on the parent org scope, and a repo-only `admin` team granting `repo_role: admin` but no `org_roles` elevation.

@@ -1,6 +1,9 @@
 # Plan of Action: PR Approvals, Rulesets, Bypasses & Compliance Audit
 
-This plan maps what is **already ready**, what is **partially ready**, and what **must be built** across `stravin-dev/core` and `stravin-dev/platform` to deliver hierarchical **Branch**, **Tag**, and **Push** rulesets across **Repository**, **Organization**, and **Parent Organization** scopes, composable pull request approvals, status-check rules (`SUCCESS` / `SKIPPED` / `NEUTRAL`), scoped bypasses, and high-compliance Rule Insights auditability per [ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md).
+This plan maps what is **already ready**, what is **partially ready**, and what **must be built** across `stravin-dev/core` and `stravin-dev/platform` to deliver hierarchical **Branch**, **Tag**, and **Push** rulesets across **Repository**, **Organization**, and **Parent Organization** scopes, composable pull request approvals with agent separation of duties, trusted status-check rules (`SUCCESS` / `SKIPPED` / `NEUTRAL`), scoped bypasses, and externally anchored Rule Insights per [ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md).
+
+!!! info "Ordering principle (Revision 2)"
+    Core enforcement on **every** ref-write path and the **immutable, anchored audit** path land **before** any bypass ships. Bypass stays behind the `rulesets.bypass_enabled` flag until Phases 0, 3, and 4 are live and `rule.bypassed` alerting is verified end to end.
 
 ---
 
@@ -10,13 +13,13 @@ This plan maps what is **already ready**, what is **partially ready**, and what 
 
 | Subsystem | Status | Already Ready | Gaps / Not Ready Yet |
 | :--- | :--- | :--- | :--- |
-| **`stravin-auth`** (`platform/internal/auth`) | **Mostly Ready** | Coarse RBAC hierarchy (`read < write < maintainer < admin < owner`), single-query `GetEffectiveRole`, bounded nested orgs (`ancestor_ids`, `full_path`), cross-cutting teams (`auth.org_teams`, `auth.org_team_members`, `auth.team_role_bindings`), SSH/GPG key store. | Batch role/team/ancestry lookup RPC for Gate/Review (resolve effective roles, team memberships, and org `ancestor_ids` in one call) to avoid N+1 RPCs during policy evaluation. |
-| **`stravin-review`** (`platform/internal/review`) | **Partial** | PR lifecycle (`OPEN`/`DRAFT`/`MERGED`/`CLOSED`), review submission (`APPROVED`/`CHANGES_REQUESTED`/`COMMENTED`), inline comment threads + resolve/unresolve, GPG/SSH commit signature verification, Core `GitData` client (`GetDiff`, `GetBlob`, `ListTree`), server-side eligibility endpoint for Gate. | 1. `Review` struct & DB lack `commit_oid`, `tree_oid`, `dismissed_at`, `dismissed_by`, `dismissal_reason`.<br>2. No self-approval block or `last_pusher_id` tracking on PRs.<br>3. No `CODEOWNERS` parser/matcher or auto-reviewer assignment.<br>4. `enforceMergePolicy` (`gate_policy.go`) hard-blocks direct merge whenever `len(RequiredChecks) > 0` instead of asking Gate to evaluate PR-head checks.<br>5. No repository custom properties store for org-level ruleset targeting.<br>6. Repo Settings `rulesets` currently persists inert UI JSON into `review.repositories.settings_json` rather than calling `stravin-gate`. |
-| **`stravin-run`** (`platform/internal/run`) | **Mostly Ready** | Temporal DAG execution, `ConclusionSuccess` + `ConclusionSkipped` already emitted (`internal/run/model.go`), `app_id` + `runner_pool` verdict binding, `tree_oid` verdict reuse, `STRAVIN_RUN` JetStream events, reusable `workflow_call` seam ([ADR-0005](../adr/0005-workflow-execution-and-runner-runtime.md)). | Expose/standardize query endpoint for latest check conclusions per `(tenant_id, repo_id, commit_oid)` (including `NEUTRAL`, `SKIPPED`, `ACTION_REQUIRED`, `PENDING`) so Gate can evaluate checks on direct PR merges as well as merge-queue speculative builds; wire `required_workflows` trigger/verdict binding. |
-| **`stravin-gate`** (`platform/internal/gate`) | **Partial** | Temporal merge-queue workflows, speculative batches, `PolicyEvaluator`, 6-tuple `ValidateVerdictBinding`, `EligibilityProvider` server-side fetch (anti-spoofing), `ApprovalRecord.CodeownerGroups` field stub, `STRAVIN_GATE` JetStream publisher. | 1. Single flat `gate.branch_policies` table per `(repo_id, branch_pattern)`—no multi-ruleset, no `branch` / `tag` / `push` categories, and no org/parent-org inheritance.<br>2. No `enforcement` mode (`active` / `evaluate` / `disabled`).<br>3. `PolicyEvaluator` only counts raw unique approvers—no `min_role`, no `CODEOWNERS` group satisfaction, no `distinct_from_codeowners`, no `require_last_push_approval`, no metadata/commit-pattern rules.<br>4. `VerdictConclusion` enum lacks `SKIPPED` and `NEUTRAL` (only `PASSED` passes today).<br>5. Zero bypass model (`bypass_actors`, `always` vs `pull_request_only` vs `exempt`, `bypass_reason`).<br>6. Zero compliance audit log (`gate.rule_evaluations`, `gate.ruleset_audit_log`).<br>7. No Tier 1 Wasm hook compiler/deployer to Core. |
-| **`stravin-core`** (`stravin-dev/core`) | **Mostly Ready** | Tier 1 `wazero` Wasm pre-receive engine (`HookHostABI` v2: `get_push_context`, `list_new_commits_v2`, `diff_tree_v2`, `read_blob_chunk_v2`, `set_verdict`; dual-hash SHA-1/SHA-256), `fail_mode: closed`, `ConfigureWasmHook` (`internal/admin`), org-level hook inheritance (`T#{tenant_id}#ORG#{org_id}`), `stravin-relay` JetStream `ref.updated` events, `GitData` gRPC (`GetDiff`, `GetBlob`). | 1. Expose HTTP/gRPC Admin API for `ConfigureWasmHook` so `stravin-gate` can deploy/update compiled Branch/Tag/Push Wasm hooks automatically.<br>2. Support multi-level org ancestor hook chain (`ancestor_ids`) or Gate-compiled flattened repo hook bundle.<br>3. Propagate Git push options (e.g., `-o bypass-reason=...`) into `wirePushContext` and `ref.updated` events for audited break-glass pushes. |
-| **`stravin-webhooks` & `stravin-notify`** | **Ready (Wiring Needed)** | JetStream consumers for `STRAVIN_GATE`, HMAC-SHA256 webhook delivery with DLQ, RBAC-filtered in-app/email/Slack notifications. | Subscribe to new `gate.rule.evaluated` and `gate.rule.bypassed` event types and surface high-priority bypass alert templates. |
-| **`stravin-web` (BFF + SPA)** (`platform/web`) | **Partial** | PR Detail 4-tab layout, Merge Box shell, `RepoSettingsPage` has `rulesets` and `branches` tabs; Org/Sub-Org settings shell exists. | 1. Wire Repo, Org, and Parent-Org Rulesets UI (Branch, Tag, and Push categories) to `stravin-gate` CRUD APIs (replace `settings_json.rulesets` stub) and display inherited ancestor org rulesets read-only.<br>2. Upgrade PR Merge Box to show per-ruleset / per-rule checklist (`CODEOWNERS` groups, role-gated approvals, check badges with `Skipped` passing state, explicit **Bypass & Merge** modal with reason input).<br>3. Add **Rule Insights** audit view (repo + org + parent org) with filters and CSV/JSON export. |
+| **`stravin-auth`** (`platform/internal/auth`) | **Mostly Ready** | Coarse RBAC hierarchy (`read < write < maintainer < admin < owner`), single-query `GetEffectiveRole`, bounded nested orgs (`ancestor_ids`, `full_path`), cross-cutting teams (`auth.org_teams`, `auth.org_team_members`, `auth.team_role_bindings`), SSH/GPG key store. | 1. Batch principal RPC returning **per-scope** `effective_org_role` for each ancestor org (never descendant or repo bindings), repo role, team IDs, and `actor_kind`.<br>2. `ExpandTeamMembers`.<br>3. Signing-key resolve endpoint + `gpg_key.revoked` / `ssh_signing_key.revoked` events for Core's key cache.<br>4. `on_behalf_of` claim on agent tokens. |
+| **`stravin-review`** (`platform/internal/review`) | **Partial** | PR lifecycle, review submission, inline threads + resolve, GPG/SSH signature verification, Core `GitData` client (`GetDiff`, `GetBlob`, `ListTree`, `MergeRefs`, `DeleteRef`), eligibility endpoint for Gate. | 1. `Review` lacks `commit_oid`, `tree_oid`, manual-dismissal fields.<br>2. No self-approval block, `last_pusher_id`, or `initiator_id`.<br>3. No `CODEOWNERS` parser/matcher (must page `CompareDiff` to completion).<br>4. Direct merge calls `MergeRefs` itself (`service.go:693`); protected merges must move to Gate (`POST /v1/merges`).<br>5. No governed custom-property schemas or policy-relevant mutation guard (`POST /v1/rulesets/impact`).<br>6. Repo Settings `rulesets` persists inert JSON in `settings_json`. |
+| **`stravin-run`** (`platform/internal/run`) | **Mostly Ready** | Temporal DAG execution, `ConclusionSuccess` + `ConclusionSkipped`, `app_id` + `runner_pool` verdict binding, `tree_oid` reuse, `STRAVIN_RUN` events, reusable `workflow_call` seam ([ADR-0005](../adr/0005-workflow-execution-and-runner-runtime.md)). | 1. Check-conclusion query per `(tenant_id, repo_id, commit_oid)` incl. `NEUTRAL`, `ACTION_REQUIRED`, `PENDING`.<br>2. **Workflow provenance** on every verdict (`workflow_path`, `workflow_source_oid`, `workflow_source`, `runner_pool`).<br>3. Resolve **required** workflows from the target branch for PRs on protected targets; `Approve and run trusted checks` for fork PRs.<br>4. Verdict binding on `check_binding_digest` instead of global `policy_version`. |
+| **`stravin-gate`** (`platform/internal/gate`) | **Partial** | Temporal merge-queue workflows, speculative batches, `PolicyEvaluator`, `ValidateVerdictBinding`, `EligibilityProvider`, `STRAVIN_GATE` publisher. | 1. Flat `gate.branch_policies`; no categories, layers, or composition.<br>2. No `active` / `evaluate` / `disabled`.<br>3. Evaluator counts raw approvers only.<br>4. `VerdictConclusion` lacks `SKIPPED` / `NEUTRAL`.<br>5. No single merge executor or Merge Tokens (direct merge lives in Review).<br>6. No bypass model.<br>7. No audit log, chain, or anchoring.<br>8. No scope bundle compiler. |
+| **`stravin-core`** (`stravin-dev/core`) | **Partial (not "Mostly Ready")** | Tier 1 `wazero` pre-receive engine (`HookHostABI` v2), `fail_mode: closed`, `ConfigureWasmHook` (Go facade), org-level hook binding (single `ORG#`), `stravin-relay` `ref.updated`, `GitData` gRPC. | 1. **`MergeRefs` and `DeleteRef` skip the hook entirely** (`gitdata_merge.go`, `gitdata_delete_ref.go`); `CreateCommitAndUpdateRef` must run it too.<br>2. `wirePushContext` carries only `actor_id`: no roles, teams, `actor_kind`, push options, or Gate authorization.<br>3. ABI lacks new-object enumeration, sizes in diffs, paging, native content rules, and signature status; branch creation diffs the whole tree.<br>4. Rejected pushes leave no record (no DynamoDB write, no event).<br>5. No ancestor hook chain (`ancestor_org_ids` on repo `META`).<br>6. No Merge Token verification.<br>7. No network Admin API for `ConfigureWasmHook`. |
+| **`stravin-webhooks` & `stravin-notify`** | **Ready (Wiring Needed)** | `STRAVIN_GATE` consumers, HMAC-SHA256 delivery with DLQ, RBAC-filtered notifications. | Subscribe to `rule.bypassed`, `ruleset.enforcement_downgraded`, `audit.verification_failed` (high priority), `rule.exempted`, `audit.checkpoint`; make `rule.evaluated` opt-in per subscription. |
+| **`stravin-web` (BFF + SPA)** (`platform/web`) | **Partial** | PR Detail layout, Merge Box shell, `RepoSettingsPage` tabs, Org settings shell. | Rules & Gate settings section aligned with [Settings](../ui/settings.md), merge-box requirement checklist, bypass modal, Rule Insights route outside Settings with auditor access ([UI spec](../ui/rulesets-and-approvals.md)). |
 
 ---
 
@@ -24,117 +27,124 @@ This plan maps what is **already ready**, what is **partially ready**, and what 
 
 ```mermaid
 flowchart LR
-    P1["Phase 1\nReview & Auth Foundations\n(commit_oid, Dismissal,\nSelf-Approval, CODEOWNERS,\nRepo Properties)"]
-    P2["Phase 2\nGate Hierarchical Rulesets\n(Repo/Org/Parent-Org,\nBranch/Tag/Push Schemas,\nApprovals & Checks)"]
-    P3["Phase 3\nScoped Bypasses &\nBreak-Glass Controls"]
-    P4["Phase 4\nCompliance Audit Log\n(Rule Insights, Hash Chain,\nWebhooks/Notify)"]
-    P5["Phase 5\nCore Tier 1 Wasm\nBranch, Tag & Push\nHook Parity"]
-    P6["Phase 6\nWeb UI: Org/Repo Rulesets,\nMerge Box & Rule Insights"]
+    P0["Phase 0\nCore Enforcement Track\n(all ref writes, PushContext v3,\nABI v3, Merge Tokens,\nhook.verdict, ancestor chain)"]
+    P1["Phase 1\nReview & Auth Foundations\n(commit_oid, SoD, CODEOWNERS,\nper-scope roles, governed props)"]
+    P2["Phase 2\nGate Branch MVP\n+ Single Merge Executor\n+ Merge-Box Checklist"]
+    P3["Phase 3\nImmutable Audit &\nRule Insights\n(chain + anchor + verifier)"]
+    P4["Phase 4\nPush-Time Enforcement\nCutover (Branch A1)"]
+    P5["Phase 5\nScoped Bypasses\n(flagged until P3 + P4 live)"]
+    P6["Phase 6\nTag & Push Rulesets\n+ Metadata Rules"]
+    P7["Phase 7\nFull Rulesets UI\n(effective rules, impact preview)"]
 
+    P0 --> P2
     P1 --> P2
+    P0 --> P3
     P2 --> P3
-    P2 --> P4
+    P0 --> P4
     P3 --> P4
     P3 --> P5
+    P4 --> P5
     P4 --> P6
-    P5 --> P6
+    P3 --> P6
+    P5 --> P7
+    P6 --> P7
 ```
 
-### Phase 1: Stravin Review & Auth Approval Foundations
+Every phase also ships its `proto/` (`buf`) contract changes (`stravin.gate.v1`, `stravin.review.v1`, `stravin.auth.v1`, `stravin.core.v1`), `(tenant_id, id)` composite keys on every new table, and the matching interface-page updates.
 
-**Goal:** Ensure `stravin-review` and `stravin-auth` produce complete, tamper-proof approval, `CODEOWNERS`, commit-authorship, and repository-property facts for `stravin-gate`.
+### Phase 0: Core Enforcement Track (`stravin-dev/core`, runs in parallel with Phase 1)
 
-- **Migrations (`platform/migrations/review/`):**
-    - Add `commit_oid`, `tree_oid`, `dismissed_at`, `dismissed_by`, `dismissal_reason` to `review.reviews`.
-    - Add `last_pusher_id` to `review.pull_requests` (updated on PR open and every `core.ref.updated` sync event).
-    - Add `custom_properties_json` (`JSONB`) on `review.repositories` for org/parent-org ruleset targeting.
-- **Review Service (`platform/internal/review/`):**
-    - Block author self-approval (`reviewer_id == pr.author_id` -> `422 Unprocessable Entity` / `ErrSelfApprovalForbidden`).
-    - Implement `POST /v1/repos/{repo_id}/pulls/{pr_id}/reviews/{review_id}/dismiss` (enforces `restrict_review_dismissals` ruleset policy; records `dismissed_by`, `dismissal_reason`, `dismissed_at`).
-    - Implement `CODEOWNERS` parser + last-match-wins matcher reading `.stravin/CODEOWNERS` -> `CODEOWNERS` -> `docs/CODEOWNERS` from `target_branch` via Core `GitData.GetBlob`, matched against `GitData.GetDiff` (`old_path` + `path`).
-    - Auto-request matched code owners on PR open/sync and expose matched owner groups + parse errors in `GET /v1/prs/{pr_id}/eligibility`.
-- **Auth Service (`platform/internal/auth/`):**
-    - Add batch principal-context RPC (`ResolvePrincipalsForRepo(tenant_id, repo_id, principal_ids[]) -> {effective_role, team_ids[], org_ancestor_ids[]}`) and `ExpandTeamMembers(tenant_id, team_ids[])`.
-- **Exit Criteria:** Unit + integration tests verify self-approval rejection, stale approval binding to `commit_oid`, manual dismissal, `CODEOWNERS` rename coverage, and enriched `EligibilitySnapshot`.
+**Goal:** Make Core able to enforce rulesets on **every** ref-write path with verified identity and safe limits. Tracked as its own Core issues and release train.
 
-### Phase 2: Stravin Gate Hierarchical Rulesets & Check Semantics
+- **All ref-write paths:** run the hook chain on `MergeRefs`, `DeleteRef`, `CreateCommitAndUpdateRef`, and `AtomicRefCAS` with a synthesized `PushContext` (`operation` field).
+- **`PushContext` v3:** verified principal claims (`actor_kind`, per-scope `org_roles[]`, `repo_role`, `team_ids[]`, `on_behalf_of`, `claims_epoch`), `push_options[]` (advertise `push-options` capability), and `gate_authorization`.
+- **Gate Merge Token verification:** cached Gate JWKS, transition pinning (`expected_base_oid`, `result_oid`, `evaluated_head_oid` ancestry), single-use `jti` in Valkey; `MERGE_TOKEN_REQUIRED` on protected targets.
+- **ABI v3:** `list_new_objects_v3`, `evaluate_content_rules_v3` (native streaming pass), `diff_tree_v3` with sizes, paged `list_new_commits_v3`, `get_signature_status_v3` with a revocation-aware signing-key cache.
+- **Verdict outbox:** `HV#` verdict items written atomically with accepted ref updates and individually (coalesced) for rejections; `stravin-relay` publishes `stravin.core.<tenant>.<repo>.hook.verdict`; `ref.updated` carries `decision_id`.
+- **Ancestor hook chain:** `ancestor_org_ids` on repo `META` (fed by auth lifecycle events) and all-must-allow chain evaluation.
+- **Admin API:** authenticated HTTP/gRPC wrapper for `ConfigureWasmHook` (repo + org scope, code + data-only updates).
+- **Exit Criteria:** Contract tests prove `MergeRefs`/`DeleteRef`/web commits are rejected by a deny-all bundle; protected `AtomicRefCAS` without a valid token fails; branch creation on a 200k-file repo evaluates only new objects within budget; every rejection produces exactly one `hook.verdict` event.
 
-**Goal:** Replace single-row `branch_policies` evaluation with additive **Repository + Organization + Parent-Organization** rulesets across **Branch**, **Tag**, and **Push** categories.
+### Phase 1: Stravin Review & Auth Foundations
 
-- **Migrations (`platform/migrations/gate/`):**
-    - Create `gate.rulesets` (`scope_type: org | repo`, `scope_id`, `target_category: branch | tag | push`, `name`, `enforcement: active | evaluate | disabled`, `target_refs_json`, `target_repos_json`, `default_bypass_actors_json`, `require_bypass_reason`, `policy_version`).
-    - Create `gate.ruleset_rules` (`ruleset_id`, `rule_type`, `params_json`, `bypass_policy: inherit | override | none`, `bypass_actors_json`).
-    - Auto-migrate existing `gate.branch_policies` rows into repo-scoped active Branch rulesets.
-- **Gate Engine (`platform/internal/gate/`):**
-    - Implement hierarchical resolver fetching all matching rulesets across `[root_org, parent_orgs..., direct_org, repo]` using `stravin-auth` `ancestor_ids` and matching `target_repos_json` (`~ALL`, explicit IDs, name globs, custom properties).
-    - Implement modular rule evaluators:
-        - **Branch PR & Approval:** `pull_request_approvals` (`min_approvals`, `min_role`, `allowed_team_ids`, `dismiss_stale_reviews_on_push`, `preserve_approvals_on_identical_tree`, `require_last_push_approval`, `block_on_changes_requested`, `restrict_review_dismissals`, `distinct_from_codeowners`), `code_owners_review`, `require_conversation_resolution`, `allowed_merge_methods`.
-        - **Branch Checks & Governance:** `required_status_checks` with `VerdictSkipped` and `VerdictNeutral` added to `VerdictConclusion` (`allow_skipped`, `allow_neutral`, `require_branch_up_to_date`, strict `app_id` binding), `required_workflows`, `required_deployments`, `code_scanning`, `merge_queue`.
-        - **Branch History & Patterns:** `required_linear_history`, `required_signatures`, `required_signoff`, `commit_message_pattern`, `commit_author_email_pattern`, `committer_email_pattern`, `branch_name_pattern`.
-        - **Tag & Push Rule Definitions:** schema validation and policy compilation descriptors for Tag (`creation`, `update`, `deletion`, `non_fast_forward`, `required_signatures`, `tag_name_pattern`) and Push (`file_path_restriction`, `max_file_path_length`, `file_extension_restriction`, `max_file_size`) rulesets.
-    - Wire `stravin-review` direct-merge path (`enforceMergePolicy`) to call Gate's `POST /v1/policies/evaluate` (evaluating `stravin-run` head-commit checks when `merge_queue` is not enabled), removing the hard block on `len(RequiredChecks) > 0`.
-- **Exit Criteria:** Table-driven tests verify multi-level inheritance (root org + parent org + repo), layered approval rules (*1 `CODEOWNERS` + 2 maintainers* in both overlapping and `distinct_from_codeowners: true` modes), `SKIPPED` vs `FAILURE` vs `PENDING` checks, `evaluate` shadow mode, and direct-merge check verification.
+**Goal:** Complete, tamper-proof approval, separation-of-duties, `CODEOWNERS`, and governed-property facts.
 
-### Phase 3: Granular Per-Rule Bypasses & Break-Glass Controls
+- **Migrations (`platform/migrations/review/`):** `commit_oid`, `tree_oid`, manual-dismissal fields on `review.reviews`; `last_pusher_id` and `initiator_id` on `review.pull_requests`; `review.org_property_definitions` + `custom_properties_json` on `review.repositories`.
+- **Review Service:**
+    - Block self-approval by author **and** initiator (`422 ErrSelfApprovalForbidden`); record `actor_kind` on reviews.
+    - Manual dismissal endpoint enforcing `restrict_review_dismissals`; no physical dismissal on push.
+    - `CODEOWNERS` parser/matcher reading from the target branch, paging `CompareDiff` to completion (fail closed above `100,000` paths), implicit ownership of `CODEOWNERS` files, unsatisfiable-group detection.
+    - Property edits restricted to the defining org's `admin`/`owner`; rename/move/default-branch/property mutations call Gate's impact check (stubbed to allow until Phase 2) and emit chained config audit events once Phase 3 lands.
+- **Auth Service:** `ResolvePrincipalsForRepo` returning per-scope org roles, `ExpandTeamMembers`, signing-key resolve + revocation events, `on_behalf_of` on agent tokens.
+- **Exit Criteria:** Tests verify author/initiator self-approval rejection, logical staleness by `commit_oid`, `CODEOWNERS` rename coverage across a 1,200-file diff, and that a child-org owner does **not** receive `owner` for the parent org scope.
 
-**Goal:** Enforce bypass authority **per rule** (so bypassing an approval never bypasses branch deletion or force-push protection), while providing an explicit ruleset bulk-default helper and itemized "bypass all failing rules" confirmation for usability at scale.
+### Phase 2: Gate Branch MVP, Single Merge Executor & Merge-Box Checklist
 
-- **Gate Bypass Evaluator (`platform/internal/gate/`):**
-    - Resolve effective `bypass_actors[]` per rule (`inherit` from `ruleset.default_bypass_actors_json`, `override` with `rule.bypass_actors_json`, or `none`) against `stravin-auth` effective role & team membership (`org_role`, `repo_role`, `team`, `user`, `app`).
-    - Enforce per-rule intersection: actor must be authorized to bypass **every** individual failing `active` rule across all matched rulesets.
-    - Enforce `bypass_mode` (`exempt` | `always` | `pull_request_only`), `require_bypass_reason`, and `acknowledged_rule_ids[]` + `evaluated_policy_digest` freshness check so a newly failing rule can never be bypassed silently.
-    - Enforce edit authorization: only `admin`/`owner` at the ruleset's owning scope (or an ancestor org) can mutate ruleset defaults or per-rule `bypass_actors[]`.
-- **Review Merge API (`platform/internal/review/`):**
-    - Accept optional `bypass_rule_ids[]` (or `bypass_all_failing: true` + `acknowledged_rule_ids[]` + `evaluated_policy_digest`) and `bypass_reason` on `POST /v1/repos/{repo_id}/pulls/{pr_id}/merge` and forward to Gate for authoritative per-rule authorization + audit recording.
-- **Exit Criteria:** Security tests prove bypassing `pull_request_approvals` does not bypass `deletion` or `non_fast_forward`, a repo/child-org `admin` cannot bypass a parent-org rule unless explicitly listed on that rule, `pull_request_only` actors cannot bypass direct push, stale `acknowledged_rule_ids[]` is rejected with `409 Conflict`, and missing `bypass_reason` is rejected with `422`.
+**Goal:** Replace `branch_policies` with layered **Branch** rulesets for the MVP rule set, with Gate executing every protected merge.
 
-### Phase 4: Compliance Auditability (Rule Insights) & Real-Time Alerts
+- **MVP rule set:** repo + org **Branch** rulesets with `pull_request_approvals`, `code_owners_review`, `required_status_checks` (provenance binding, `SKIPPED`/`NEUTRAL`), `require_conversation_resolution`, `allowed_merge_methods`, `merge_queue` (singleton), plus `deletion` / `non_fast_forward` (enforced by the legacy hooks until Phase 4); `active` and `evaluate` modes. **No bypass.**
+- **Migrations:** `gate.rulesets`, `gate.ruleset_rules`, `gate.merge_decisions` (operational, non-chained); auto-migrate `branch_policies`.
+- **Gate Engine:** hierarchical resolver, composition rules and save-time validation (§1.5 of ADR-0007), `/v1/rulesets` CRUD with `If-Match`, `effective` endpoint, `POST /v1/rulesets/impact`.
+- **Single merge executor:** `POST /v1/merges` + `DecideAndLand` (fresh facts → digest → `ComputeMergeTree` → Merge Token → `policy_version` re-check → `AtomicRefCAS`), shared by queue lands, with per-PR evaluation inside `FULL_STACK_ATOMIC` groups.
+- **Review:** protected direct merges call `POST /v1/merges`; Review keeps `MergeRefs` only for unprotected refs; remove the `len(RequiredChecks) > 0` hard block.
+- **Web (moved here from the old UI phase):** merge-box requirement checklist (grouped by requirement with provenance, `Evaluate` shown in info styling) so `evaluate` mode is visible as soon as it ships.
+- **Hook continuity:** migrated `branch_policies` keep compiling to the existing hook format; new push-time rules show *"Not enforced on push yet"*.
+- **Exit Criteria:** Table-driven tests for root + parent + repo layering, *1 `CODEOWNERS` + 2 maintainers* (overlapping and distinct), agent approvals excluded by default, check spoofing via a PR-modified workflow rejected, empty merge-method intersection rejected at save, and a concurrent push between evaluate and land aborting the land with no audit row.
 
-**Goal:** Deliver immutable, auditor-ready tracking of every rule encounter, approval, check verdict, and bypass across Branch, Tag, and Push rulesets.
+### Phase 3: Immutable Audit & Rule Insights
 
-- **Migrations (`platform/migrations/gate/`):**
-    - Create append-only `gate.rule_evaluations` (with per-repo SHA-256 hash chain `prev_event_hash` -> `event_hash`) and `gate.ruleset_audit_log`.
-- **Gate Audit Writer & Query API (`platform/internal/gate/`):**
-    - Synchronously persist `gate.rule_evaluations` on every merge, queue-land, direct/tag/push hook encounter, and `evaluate`-mode encounter; persist `gate.ruleset_audit_log` on every ruleset mutation.
-    - Expose `GET /v1/repos/{repo_id}/rule-insights` and `GET /v1/orgs/{org_id}/rule-insights` (including descendant orgs/repos, filterable by `target_category`, `result`, `ruleset_id`, `actor_id`, `branch`/`ref`, `since`/`until`) plus `GET .../rule-insights/export?format=csv|json`.
-    - Publish `gate.rule.evaluated` and `gate.rule.bypassed` to `STRAVIN_GATE` JetStream.
-- **Webhooks & Notify (`platform/internal/webhooks/`, `platform/internal/notify/`):**
-    - Register `rule.evaluated` and `rule.bypassed` outbound webhook events (SIEM delivery) and security alert notifications for org owners on `rule.bypassed`.
-- **Exit Criteria:** End-to-end tests verify hash-chain integrity, immutable audit records for `PASSED`, `FAILED`, `BYPASSED`, and `EVALUATE_FAILED` encounters, and real-time webhook/notify delivery on bypass.
+**Goal:** Auditor-ready, tamper-evident record of every terminal decision and policy-relevant change, verifiable outside Gate's database.
 
-### Phase 5: Core Tier 1 Wasm Push-Hook Parity (Branch, Tag & Push Rulesets)
+- **Migrations:** `gate.rule_evaluations` (`enforced_result`, `shadow_result`, partitioned chains), `gate.ruleset_audit_log` (chained per scope), `gate.audit_chain_heads`, monthly partitions, retention and legal-hold metadata.
+- **Audit writer:** terminal Gate decisions; ingestion of Core `hook.verdict` (accepted, rejected, deferred, shadow); config mutations including property, rename, move, default-branch changes. Merge-box dry runs are never persisted.
+- **Anchoring & verification:** 5-minute Merkle checkpoints signed by a per-tenant KMS key into an Object Lock (compliance mode) bucket + `audit.checkpoint` event; hourly verifier job with `last_verified_at` / `checkpoint_id`.
+- **Query API:** `GET /v1/repos/{repo_id}/rule-insights`, `GET /v1/orgs/{org_id}/rule-insights` (descendants included), export (`csv` / `json`), gated by `audit:view` (admins or team bindings) rather than settings access.
+- **Events:** `rule.evaluated` (opt-in webhook delivery), `ruleset.enforcement_downgraded`, `audit.verification_failed`.
+- **Web:** Rule Insights at `/{org_path}/-/insights/rules` and `/{org_path}/{repo}/-/insights/rules`.
+- **Exit Criteria:** E2E tests verify chain integrity, detection of a rewritten row by the verifier against the anchored checkpoint, a rejected push appearing as `push_rejected`, and a *disable → merge → re-enable* sequence producing a downgrade alert.
 
-**Goal:** Close the direct `git push` gap so Branch push guards, Tag rulesets, and Push rulesets (file paths, extensions, path lengths, file sizes) are enforced synchronously before S3/DynamoDB commit.
+### Phase 4: Push-Time Enforcement Cutover (Branch A1)
 
-- **Stravin Core (`stravin-dev/core`):**
-    - Expose authenticated HTTP/gRPC Admin endpoint wrapping `internal/admin.Service.ConfigureWasmHook` (repo + org scope).
-    - Forward Git push options (`-o bypass-reason=...`) into `wirePushContext` and `STRAVIN_CORE` `ref.updated` event envelopes.
-- **Stravin Gate (`platform/internal/gate/`):**
-    - Build deterministic Tier 1 Wasm policy bundle compiler targeting Core's `"stravin"` `HookHostABI` v2 (`fail_mode: closed`), compiling:
-        - **Branch rules:** ref globs, `creation`, `update`, `deletion`, `non_fast_forward`, `required_linear_history`, `required_signatures`, `required_signoff`, commit/branch metadata patterns, and **per-rule** `always`/`exempt` bypass actor IDs (so e.g. `update` and `deletion` enforce independent bypass lists).
-        - **Tag rules:** tag globs, `creation`, `update`, `deletion`, `non_fast_forward`, `required_signatures`, `tag_name_pattern`.
-        - **Push rules:** `file_path_restriction`, `max_file_path_length`, `file_extension_restriction`, `max_file_size` using `diff_tree_v2` and blob size/chunk inspection.
-    - Trigger automatic hook re-deploy on ruleset mutations (including ancestor org mutations affecting child repos) and record `direct_push` / `tag_push` bypass encounters from `STRAVIN_CORE` `ref.updated` events into `gate.rule_evaluations`.
-- **Exit Criteria:** Direct `git push` violating Branch, Tag, or Push rulesets is rejected synchronously by `stravin-node` for regular users and `pull_request_only` bypass actors, allowed + audited for `always` bypass actors, and allowed for `svc:stravin-gate`.
+**Goal:** Gate compiles scope bundles for Branch ref-lifecycle rules and Core enforces them on every ref-write path.
 
-### Phase 6: Web UI — Org/Repo Rulesets, Enhanced PR Merge Box & Rule Insights
+- **Gate compiler:** per-scope bundles (code + data-only updates) targeting ABI v3, symbolic actor references, deploy via the Core Admin API, `bundle_sha256` recorded in the config audit log.
+- **Cutover:** per-repository switch from legacy hooks to the chain; legacy hooks removed only after a repository's chain is verified live.
+- **Exit Criteria:** `deletion` / `non_fast_forward` / `creation` / `update` enforced identically via `receive-pack`, `DeleteRef`, web commits, and `MergeRefs`; role changes take effect within the claims TTL without redeploy.
 
-**Goal:** Expose all three ruleset categories and hierarchical inheritance cleanly in `stravin-web` matching the UI specifications and mockups in [Rulesets, PR Approvals & Rule Insights UI](../ui/rulesets-and-approvals.md).
+### Phase 5: Scoped Bypasses & Break-Glass (behind `rulesets.bypass_enabled`)
 
-- **Settings (`platform/web/packages/settings/`):**
-    - Replace the un-enforced `settings_json.rulesets` stub in `RepoSettingsPage.tsx` with live `stravin-gate` ruleset CRUD.
-    - Add **Rulesets** management at **Root Org**, **Sub-Org**, and **Repository** settings with a category selector (**Branch**, **Tag**, **Push**), repository target selector (`~ALL`, explicit repos, name globs, custom properties) on org rulesets, and read-only inherited-ruleset badges showing exact parent-org provenance.
-    - Rule builder supporting multiple independent approval rules, `CODEOWNERS` rule, required checks (with `Allow skipped` toggle), required workflows, commit/tag/push rules, bypass actor picker (`org_role`, `repo_role`, `team`, `user`, `app` + `always` / `pull_request_only`), and `Active` / `Evaluate` / `Disabled` enforcement selector.
-- **PR Detail Merge Box (`platform/web/packages/review/`):**
-    - Group merge checklist by ruleset (showing inherited parent-org vs direct-org vs repo provenance), individual rule status (`Passed`, `Pending`, `Failed`, `Evaluate-Fail`), `CODEOWNERS` group breakdown with matched file paths, check conclusions with distinct `Skipped` passing pill, and an explicit **Bypass rules and merge** modal (visible only to authorized bypass actors) requiring `bypass_reason`.
-- **Rule Insights (`platform/web/packages/gate/`):**
-    - Repo, Org, and Parent-Org Rule Insights table showing timestamp, category (`Branch` / `Tag` / `Push`), target ref, PR/commit, actor, ruleset outcomes, bypass badge + justification, expandable JSON evidence drawer, and one-click CSV/JSON compliance export.
-- **Exit Criteria:** Full local E2E flow in Docker Compose: create parent-org Push + Branch rulesets and repo Branch + Tag rulesets (*1 `CODEOWNERS` + 2 maintainers + CI check allowing skipped*), verify merge blocked -> approve + skip conditional check -> merge succeeds -> inspect Rule Insights; verify admin break-glass bypass records justification and fires alert.
+**Goal:** Per-rule bypass with digest-bound acknowledgment, honest auditing, and no cross-scope escalation.
+
+- **Gate bypass evaluator:** `inherit` / `override` (replace) / `none`; actor scope semantics (`org_role` at the owning scope, `repo_role` only on repo rulesets, teams owned at or above scope, `exempt` for apps only with `exempt_reason`); per-rule intersection; author/initiator guard; mandatory digest on both bypass forms; **Bypass & Enqueue** vs **Bypass Queue & Merge Now**.
+- **Core:** `always` push bypass requires `-o bypass-reason=` when configured; `pull_request_only` blocked on push.
+- **Web:** bypass modal (danger styling, itemized rules, type-to-confirm for multi-rule bypass), disabled-bypass explanations.
+- **Exit Criteria:** Security tests prove bypassing `pull_request_approvals` never bypasses `deletion`; a child-org owner cannot satisfy a parent `org_role:owner` actor; an `always` actor cannot bypass approvals on their own PR; stale digest → `409`; missing reason → `422`; every bypass and exemption appears in Rule Insights with an alert.
+
+### Phase 6: Tag & Push Rulesets + Metadata Rules
+
+**Goal:** Ship the remaining categories once Core content evaluation and audit are live.
+
+- Tag rules (`creation`, `update`, `deletion`, `required_signatures`, `tag_name_pattern`), Push rules (native content pass), and A4 metadata/signature rules, evaluated both in Core and in the Gate merge executor.
+- **Exit Criteria:** A secret added and removed within one push is rejected; a 50 MiB blob is rejected without blob reads; large imports to unprotected branches defer rather than false-reject.
+
+### Phase 7: Full Rulesets UI
+
+**Goal:** Complete editors and usability affordances per [Rulesets, PR Approvals & Rule Insights UI](../ui/rulesets-and-approvals.md).
+
+- Rules & Gate settings at root org, sub-org, and repository scope; one row per rule with its own bypass control; **Effective rules** view; **evaluate impact preview** before switching to `Active`; refreshed mockups.
+- **Exit Criteria:** Docker Compose E2E: create parent-org Push + Branch rulesets and repo Branch + Tag rulesets, verify merge blocked → approve + skipped conditional check → merge via Gate → inspect Rule Insights; verify break-glass bypass records justification, fires an alert, and verifies against the anchored chain.
+
+### Future (no owning service yet)
+
+- `required_deployments` and `code_scanning` stay schema-reserved until a producer service exists.
 
 ---
 
 ## 3. Locked-In Defaults
 
-1. **Overlapping vs. Distinct Approvers (`distinct_from_codeowners`):** Defaults to `false` (a code owner who also holds `min_role` counts toward both rules), configurable per rule (`true` enforces strict distinct approvers).
-2. **Stale Approval Dismissal on Identical Tree (`preserve_approvals_on_identical_tree`):** Defaults to `false` (any new `commit_oid` dismisses stale approvals when `dismiss_stale_reviews_on_push: true`), with opt-in `true` for teams that amend/squash without changing file contents.
-3. **Audit Log Hash Chaining:** Enabled by default on `gate.rule_evaluations` using a per-repo SHA-256 hash chain (`prev_event_hash` -> `event_hash`).
+1. **Overlapping vs. Distinct Approvers (`distinct_from_codeowners`):** `false` by default, configurable per rule.
+2. **Identical-Tree Preservation (`preserve_approvals_on_identical_tree`):** `false` by default; covers amends and re-signing only, and never overrides `require_last_push_approval`.
+3. **Eligible Approver Kinds (`eligible_principal_kinds`):** `[human]` by default for approval and `CODEOWNERS` rules.
+4. **Author / Initiator Bypass Guard (`bypass_disallowed_for_author`):** `true` by default for `pull_request_approvals` and `code_owners_review`.
+5. **Audit Chain & Anchoring:** 16 chains per repository, 5-minute anchored checkpoints, hourly verification, 7-year default retention.
+6. **Gate Outage Behavior:** protected-ref merges fail closed.

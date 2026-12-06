@@ -1,21 +1,26 @@
 # Settings (`Auth`, `Gate`, `Webhooks`, `Notify`, `Runners`)
 
-Stravin Settings keeps configuration approachable for both small standalone teams and enterprise organizations. Every settings page uses a single predictable left rail—`General`, `Access & SSO`, `Branches & Gate`, `Runner Pools & Apps`, `Webhooks`, `Notifications`—and progressive-disclosure cards that hide rarely changed tuning knobs behind sensible defaults.
+Stravin Settings keeps configuration approachable for both small standalone teams and enterprise organizations. Every settings page uses a single predictable left rail—`General`, `Access & SSO`, `Rules & Gate`, `Runner Pools & Apps`, `Webhooks`, `Notifications`—and progressive-disclosure cards that hide rarely changed tuning knobs behind sensible defaults.
+
+**`Rules & Gate`** groups `Rulesets`, `Merge Queue`, `CODEOWNERS`, and (organization scope only) `Custom Properties`, identically at root-org, sub-org, and repository scope ([Rulesets, PR Approvals & Rule Insights](rulesets-and-approvals.md)). Repository settings show ancestor-defined custom properties read-only. **Rule Insights** is deliberately **not** a settings page: it lives at `/{org_path}/-/insights/rules` and `/{org_path}/{repo}/-/insights/rules` so read-only auditors with `audit:view` can use it without admin access; the `Rules & Gate` group links to it.
 
 !!! info "Durable Settings Persistence (`settings_json`)"
     User, organization, team, and repository settings persist in Geo-Ready PostgreSQL JSONB columns across reloads:
 
     - **`stravin-auth` (`migrations/auth/0007_settings_json.sql`):** Persists `settings_json` on `auth.user_profiles`, `auth.organizations`, and `auth.org_teams` (plus `role` on `auth.org_team_members`). Organization descriptions support up to **10,000 runes of Markdown** edited through an inline **Write / Preview** composer.
-    - **`stravin-review` (`migrations/review/0009_repo_settings.sql`):** Persists `settings_json` on `review.repositories` (repository description, template flag, release immutability, feature toggles, archived state, collaborators, rulesets, tag rules, actions config, environments, deploy keys, secret metadata, and workflow variables).
+    - **`stravin-review` (`migrations/review/0009_repo_settings.sql`):** Persists `settings_json` on `review.repositories` (repository description, template flag, release immutability, feature toggles, archived state, collaborators, actions config, environments, deploy keys, secret metadata, and workflow variables). The legacy `rulesets` and tag-rule keys are superseded by `stravin-gate` ruleset CRUD ([ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md) §6).
 
-## Branches & Merge Gate
+## Rules & Gate (formerly Branches & Merge Gate)
+
+!!! warning "Legacy card during migration"
+    The **Branches & Merge Gate** card below describes the pre-ruleset `gate.branch_policies` screen. After ADR-0007 Phase 2, its protected-branch card becomes a read-only summary of the migrated default repository ruleset with an **Edit in Rulesets** link, and the route redirects to **Rules & Gate → Rulesets**. There is never a second place to edit branch protection. The mockup is retained for reference and should be refreshed with the rulesets UI.
 
 ![Stravin Settings Branches and Merge Gate mockup](assets/settings-branches-gate.png)
 
 ### Key Elements
 
 - **Protected Branch Card (`main`):** Clean toggle rows for requiring pull requests, minimum approvals, stale approval dismissal, required status check chips, and blocking force pushes/deletions.
-- **Explicit Core Enforcement Badge:** A subtle `Active · Tier 1 Wasm Hook` pill communicates that branch protection is enforced synchronously inside `stravin-node` (`wazero` pre-receive) before S3 packfile commit—not merely in the UI.
+- **Explicit Core Enforcement Badge:** A subtle `Enforced on push` pill (`Badge variant="gate"`) communicates that branch protection is enforced by Stravin Core on every push, merge, and web edit—not merely in the UI. Implementation terms (Wasm, hook tiers) stay out of user-facing copy.
 - **Stravin Gate (Merge Queue) Card:** Enables serialized merge queues with one toggle, exposing only the three everyday controls—**Speculative batch builds**, **Max batch size**, and **Merge method**—plus **`tree_oid` verdict reuse**.
 - **Progressive Disclosure:** Advanced parameters (queue timeouts, atomic stack grouping, `failover_epoch` fencing) stay collapsed by default under a single expandable footer row.
 
@@ -54,7 +59,7 @@ Multi-member organizations (`is_personal = false`) expose two safety-critical co
 
 ```mermaid
 flowchart LR
-    Protect["1. Protect Branch (Core Tier 1 Wasm Hook)"]
+    Protect["1. Add Rulesets (Enforced on Push by Core)"]
     Gate["2. Enable Merge Gate (Speculative Batches + tree_oid Reuse)"]
     Auth["3. Optional SSO Add-on (OIDC / SCIM 2.0 / WorkOS)"]
     Hooks["4. Configure Webhooks (HMAC-SHA256 + DLQ Redeliver)"]
@@ -74,7 +79,7 @@ flowchart LR
 
 ## Product Interface Grounding
 
-- **Core ⟷ Gate:** Synchronizes branch protection rules into Tier 1 Wasm hooks and manages speculative Gate refs ([Core ⟷ Gate](../interfaces/core-gate.md)).
+- **Core ⟷ Gate:** Compiles rulesets into per-scope Core policy bundles enforced on every ref-write path, executes protected merges with Gate Merge Tokens, and manages speculative Gate refs ([Core ⟷ Gate](../interfaces/core-gate.md), [ADR-0007](../adr/0007-pr-approvals-rulesets-bypasses-and-audit.md)).
 - **Platform Auth (`stravin-auth`):** Defines standalone-first IAM and the pluggable `IdentityProvider` / `DirectorySyncAdapter` seams ([Platform Auth](../interfaces/platform-auth.md), [ADR-0003](../adr/0003-platform-auth-and-sso-seam.md)).
 - **External Webhooks & Platform Notify:** Separates machine-to-machine outbound webhook delivery from human-facing notification preferences and quiet hours ([External Webhooks](../interfaces/external-webhooks.md), [Platform Notify](../interfaces/platform-notify.md)).
 - **Implementation Tracking:** Organization member role guards and double-verified deletion controls are tracked under Wave 6 (`wave-6-org-repo-lifecycle`: `stravin-dev/platform#36`, `stravin-dev/platform#37`, `stravin-dev/platform#38`).
