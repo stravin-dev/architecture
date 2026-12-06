@@ -4,9 +4,6 @@ This specification defines the full-stack UI design for **Repository, Organizati
 
 All screens compose from Stravin's canonical `@stravin/ui` layouts and components ([Foundations](design-guide/foundations.md), [Layouts](design-guide/layouts.md), [Components](design-guide/components.md)): `SettingsShellLayout`, `OverviewRailLayout`, `TwoColumnFilterLayout` + `FilterSidebar`, `SectionHeader`, `SearchFilterBar`, `ListCard`, `Panel`, `EmptyState`, `Badge`, `VerifiedBadge`, `AlertBanner`, `SelectMenu`, `Button`, `ModalDialog`, and `ResponsiveDrawer`.
 
-!!! warning "Mockup images predate Revision 2"
-    The four PNG mockups below were rendered before the design-review revisions. **This text is authoritative** wherever it differs from an image. The [Mockup Refresh List](#6-mockup-refresh-list) names every visual change each PNG needs when the UI is implemented.
-
 ## Visual Language
 
 | Element | Component & Token | Copy |
@@ -124,19 +121,6 @@ Breakpoints follow the layout tokens in [Layouts](design-guide/layouts.md) rathe
 | **Container `< @4xl` (`896px`)** | Rail collapses into the shell's overlay section switcher; single-column rule rows | — | Filter rail collapses into the click-to-open overlay |
 | **`< 1024px`** | — | Right rail stacks below the checklist | — |
 | **`< 768px`** | Stacked rule rows with sticky `Save ruleset` bar | Single-column checklist; bypass flow opens in `ResponsiveDrawer` (full height) with the same content and danger styling | Card-per-event rows with an expandable evidence accordion |
-
----
-
-## 6. Mockup Refresh List
-
-The PNGs in `docs/ui/assets/` must be regenerated when the UI is implemented. Changes needed per image:
-
-| Mockup | Required Visual Changes |
-| :--- | :--- |
-| `rulesets-list.png` | Replace purple `Inherited` badges with neutral Slate + lock icon; replace every `Tier 1 Wasm` badge (rows, cards, and the global tab-bar pill) with `Enforced on push` in the Gate accent; `Evaluate` badge in info blue; fix the truncated header text; rename the rail group to `Rules & Gate` (`Rulesets`, `Merge Queue`, `CODEOWNERS`, `Custom Properties` on org scope) and move `Rule Insights` out of Settings; add the `Rulesets` / `Effective rules` tabs; repo-level `Custom Properties` shown read-only for ancestor-defined properties. |
-| `ruleset-editor.png` | Split the "Ref protection" card into separate `Block force pushes`, `Block deletion`, `Require conversation resolution`, and `Allowed merge methods` rows, each with its own bypass pill; remove `Tier 1 Wasm` copy; remove the system merge principal from the bypass list and limit `Exempt` to apps; show the `pull_request_approvals` rule's `Custom` pill as replacing (not extending) the default; add `Counts: Humans` and check provenance chips. |
-| `pr-approvals-bypass.png` | Keep `Merge` in Strata Teal and move bypass to a separate `Button variant="danger"`; modal uses the danger title, an error `AlertBanner`, centered placement, type-to-confirm, and the composite `evaluated_policy_digest` + head commit; reconcile footer and modal authority (no `Org Owner` vs `Team · PR only` mismatch); with the `pull_request_approvals` custom list, an org owner is **not** shown as able to bypass that rule; show `Bypass and add to queue`; add the matched root-org Push ruleset to the checklist; `Evaluate` notice in info blue; add the disabled-bypass reason state. |
-| `rule-insights-audit.png` | Move to the `/-/insights/rules` route with `TwoColumnFilterLayout` + `FilterSidebar` saved views; integrity badge shows checkpoint ID and last-verified time; results split into `enforced_result` / `shadow_result` (`EVALUATE_FAILED`, not `EVALUATE_FAIL`); `Export CSV` and `Export JSON` both secondary; the `feat/keys` push row shows `push_rejected` from Core; the bypass row must be consistent with the per-rule bypass list (no `org_role:owner` bypass of a rule whose custom list excludes owners); remove `Tier 1 Wasm` copy. |
 
 ## Related Documents
 
