@@ -33,10 +33,10 @@ Because action code never talks to S3, local disk, or PostgreSQL directly, the e
 
 In scaled-out cloud mode, `stravin-run` stores artifact and cache metadata in PostgreSQL following the mandatory guardrails in [Full-Stack Build Waves](../roadmap/full-stack-waves.md) so the schema upgrades cleanly to distributed SQL (YugabyteDB / CockroachDB) with zero rewrite:
 
-- **Composite Primary Keys:** Every table (`run.artifacts`, `run.cache_entries`, `run.cache_reservations`) uses `(tenant_id, id)` with time-ordered **ULID / UUIDv7** identifiers (`art_<ulid>`, `cch_<ulid>`). Never global `SERIAL` / `BIGSERIAL` sequences.
-- **Leading `tenant_id` Indexes:** Every secondary index leads with `tenant_id` (for example, `(tenant_id, repo_id, run_id, name)` for artifact listing; `(tenant_id, repo_id, ref_scope, version, primary_key)` for exact cache lookup; `(tenant_id, repo_id, last_accessed_at)` for LRU eviction).
-- **Zero Postgres-Only Extensions:** No advisory locks (idempotent reservation uses `INSERT ... ON CONFLICT DO NOTHING` on a unique key), no `LISTEN/NOTIFY` as a durable bus, and no custom C extensions.
-- **Direct-to-S3 Bypass:** `stravin-run` pods only handle small JSON control messages and S3 presign operations; raw `tar.zst` bytes flow directly between the runner and S3 (or loopback disk in local mode).
+- **Composite Primary Keys:** Every table (`run.artifacts`, `run.cache_entries`, `run.cache_reservations`, `run.cas_blobs`, `run.cas_action_results`) uses `(tenant_id, id)` with time-ordered **ULID / UUIDv7** identifiers (`art_<ulid>`, `cch_<ulid>`, `casb_<ulid>`, `casa_<ulid>`). Never global `SERIAL` / `BIGSERIAL` sequences.
+- **Leading `tenant_id` Indexes:** Every secondary index leads with `tenant_id` (for example, `(tenant_id, repo_id, run_id, name)` for artifact listing; `(tenant_id, repo_id, ref_scope, version, primary_key)` for exact cache lookup; `(tenant_id, repo_id, ref_scope, digest)` and `(tenant_id, repo_id, ref_scope, action_digest)` for unique CAS lookups; `(tenant_id, repo_id, last_accessed_at)` for LRU eviction).
+- **Zero Postgres-Only Extensions:** No advisory locks (idempotent reservation uses `INSERT ... ON CONFLICT DO NOTHING` on a unique key, and CAS action results use `INSERT ... ON CONFLICT ... DO UPDATE`), no `LISTEN/NOTIFY` as a durable bus, and no custom C extensions.
+- **Direct-to-S3 Bypass:** `stravin-run` pods only handle small JSON control messages and S3 presign operations; raw `tar.zst` archives and content-addressed blobs flow directly between the runner and S3 (or loopback disk in local mode).
 
 ### 2.2 Regional Placement & Third-Party Provider Override Policy
 
@@ -149,9 +149,9 @@ Build caches are a primary supply-chain lateral-movement vector if an untrusted 
 
 **Non-Negotiable Isolation Invariants:**
 
-1. **Write-to-Own-Scope Only:** `POST /v1/cache/reserve` ALWAYS writes under the JWT's `ref_scope`. A job running in `untrusted-pr` can NEVER write to `refs/heads/<default>`, any release branch, or any `gate`/`protected` scope.
-2. **Protected & Gate Pool Read Barrier:** Jobs running on `gate` or `protected` runner pools NEVER read cache entries written by `untrusted-pr` pools or unmerged PR `ref_scope`s.
-3. **Deterministic Scope Precedence:** On `POST /v1/cache/lookup`, `stravin-run` evaluates `primary_key` across the ordered read scopes first (nearest scope wins), then evaluates `restore_keys[]` in caller-specified order across the same ordered read scopes, selecting the newest `committed_at` match for a given `(scope, prefix)`.
+1. **Write-to-Own-Scope Only:** `POST /v1/cache/reserve` and all CAS write endpoints (`POST /v1/cache/cas/blobs/{digest}/upload`, `POST /v1/cache/cas/blobs/{digest}/commit`, `PUT /v1/cache/cas/actions/{action_digest}`) ALWAYS write under the JWT's `ref_scope`. A job running in `untrusted-pr` can NEVER write to `refs/heads/<default>`, any release branch, or any `gate`/`protected` scope (rejected with `403 PERMISSION_DENIED`).
+2. **Protected & Gate Pool Read Barrier:** Jobs running on `gate` or `protected` runner pools NEVER read key-based cache entries, CAS blobs, or CAS action results written by `untrusted-pr` pools or unmerged PR `ref_scope`s.
+3. **Deterministic Scope Precedence:** On `POST /v1/cache/lookup`, `stravin-run` evaluates `primary_key` across the ordered read scopes first (nearest scope wins), then evaluates `restore_keys[]` in caller-specified order across the same ordered read scopes, selecting the newest `committed_at` match for a given `(scope, prefix)`. On `GET /v1/cache/cas/blobs/{digest}` and `GET /v1/cache/cas/actions/{action_digest}`, `stravin-run` selects the match from the earliest allowed read scope (nearest scope wins).
 
 ## 5. Artifacts Wire API (`STRAVIN_RUNTIME_URL/v1/artifacts`)
 
@@ -433,6 +433,239 @@ Response (`200 OK`):
     - Entries untouched for `7 days` (`last_accessed_at < now() - 7d`) are eligible for TTL expiration.
     - Whenever a repository's committed cache bytes exceed its quota cap after a `CommitCache`, an asynchronous evictor orders entries by `(tenant_id, repo_id, last_accessed_at ASC)` and evicts the least-recently-used entries until usage drops below `90%` of the cap, deleting both PostgreSQL rows and backing S3 objects.
     - Stale uncommitted reservations (`PENDING` > `1h`) are automatically released and their S3 multipart uploads aborted.
+
+### 6.5 Content-Addressed Build Cache Wire API (`STRAVIN_CACHE_URL/v1/cache/cas`)
+
+In addition to key-based `tar.zst` archive caching (Sections 6.1–6.4), `stravin-run` exposes a content-addressed storage (CAS) and action-cache HTTP API under `/v1/cache/cas/*` for fine-grained build-graph caching (individual file/object blobs and action results keyed by SHA-256 digest).
+
+**Shared Authentication, Digest & Transport Rules:**
+
+- **Authentication & Tenancy:** Every `/v1/cache/cas/*` route requires `Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>` verified against audience `stravin-run-cache` (`AudienceRunCache`). Read routes require the `cache:read` scope; write routes require `cache:write` and a valid write `ref_scope` (Section 4.2). If `X-Stravin-Tenant-ID` is supplied, it must match `claims.tenant_id` in constant time (`403 PERMISSION_DENIED` on mismatch); otherwise `tenant_id` is injected from the verified token claims.
+- **Canonical SHA-256 Digests:** Every `digest`, `hash`, `action_digest`, `command_digest`, `input_root_digest`, `stdout_digest`, and `stderr_digest` must be exactly 64 lowercase hexadecimal characters (`[0-9a-f]{64}`). Invalid digests return `400 INVALID_ARGUMENT`.
+- **Canonical Action Digest Derivation:** Clients derive `action_digest` as `SHA-256(command_digest || 0x00 || input_root_digest || 0x00 || platform_hash)`.
+- **Size & Batch Guardrails:**
+    - Single CAS blob hard cap: `5 GiB` (`MaxSingleCacheBytes = 5,368,709,120` bytes; negative sizes return `400 INVALID_ARGUMENT`; sizes above `5 GiB` return `413 PAYLOAD_TOO_LARGE`).
+    - Batch existence check cap: `1` to `512` digests per call (`MaxCASFindMissingDigests = 512`).
+    - Action output file cap: up to `1024` entries in `output_files[]` (`MaxCASActionOutputFiles = 1024`). Each `path` must be relative, `<= 1024` bytes, contain no `\` or NUL byte, have no leading or trailing `/`, and contain no empty, `.`, or `..` segments.
+- **Direct-to-S3 Bypass & Loopback Parity:**
+    - Backing object keys are partitioned by tenant, repository, and hashed ref scope: `tenants/{tenant_id}/repos/{repo_id}/cas/{scope_hash}/{digest}`, where `scope_hash` is the first 8 bytes (16 lowercase hex characters) of `SHA-256(ref_scope)`.
+    - In cloud mode (`mode: "presigned_multipart"`), `stravin-run` mints a direct-to-S3 single-PUT presigned upload URL (`TTL <= 900s`) and presigned GET download URL (`TTL <= 120s`) so raw blob bytes bypass `stravin-run` pods completely.
+    - In local loopback mode (`mode: "loopback_put"`), `stravin-run` mints HMAC-signed loopback URLs pointing to `PUT /v1/blobs/object?key=<object_key>&...` and `GET /v1/blobs/download?key=<object_key>&...`. Those data-plane URLs require no bearer token, matching S3 presigned URL semantics 1:1.
+
+#### 6.5.1 `POST /v1/cache/cas/blobs/missing` (`FindMissingCASBlobs`)
+
+Checks existence for a batch of up to `512` content-addressed digests in a single database query across the caller's allowed read scopes (Section 4.2). Duplicate hashes in the request are deduplicated.
+
+```http
+POST /v1/cache/cas/blobs/missing HTTP/1.1
+Host: cache.stravin.internal
+Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>
+Content-Type: application/json
+
+{
+  "digests": [
+    {
+      "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size_bytes": 0
+    },
+    {
+      "hash": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "size_bytes": 5
+    }
+  ]
+}
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "missing_digests": [
+    {
+      "hash": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+      "size_bytes": 5
+    }
+  ]
+}
+```
+
+- Only `COMMITTED` blobs in `AllowedCacheReadScopes(claims)` are counted as present. For `protected` and `gate` pools, blobs written by `untrusted-pr` pools or PR `ref_scope`s are excluded and reported as missing.
+
+#### 6.5.2 `POST /v1/cache/cas/blobs/{digest}/upload` (`PresignCASBlobUpload`)
+
+Idempotently reserves a CAS blob in the caller's own `ref_scope` (`status: "PENDING"`, `id: "casb_<ulid>"`) via `INSERT ... ON CONFLICT (tenant_id, repo_id, ref_scope, digest) DO NOTHING` and mints a direct-to-storage presigned `PUT` URL.
+
+```http
+POST /v1/cache/cas/blobs/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824/upload HTTP/1.1
+Host: cache.stravin.internal
+Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>
+Content-Type: application/json
+
+{
+  "size_bytes": 5
+}
+```
+
+Response when upload is required (`201 Created`):
+
+```json
+{
+  "digest": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "size_bytes": 5,
+  "ref_scope": "refs/pull/42/merge",
+  "already_exists": false,
+  "mode": "presigned_multipart",
+  "upload_url": "https://s3.us-west-2.amazonaws.com/stravin-run-cache/...",
+  "url_expires_at": "2026-12-07T14:15:00Z"
+}
+```
+
+Response when already `COMMITTED` in the caller's `ref_scope` (`200 OK`):
+
+```json
+{
+  "digest": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "size_bytes": 5,
+  "ref_scope": "refs/pull/42/merge",
+  "already_exists": true
+}
+```
+
+- When `already_exists` is `true`, `mode`, `upload_url`, and `url_expires_at` are omitted and the client skips uploading the blob.
+
+#### 6.5.3 `POST /v1/cache/cas/blobs/{digest}/commit` (`CommitCASBlob`)
+
+Publishes a previously reserved CAS blob in the caller's own `ref_scope` as `COMMITTED` after the direct-to-storage `PUT` finishes, and triggers asynchronous per-repo LRU eviction.
+
+```http
+POST /v1/cache/cas/blobs/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824/commit HTTP/1.1
+Host: cache.stravin.internal
+Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>
+Content-Type: application/json
+
+{
+  "size_bytes": 5
+}
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "blob_id": "casb_01JDF9K1A2B3C4D5E6F7G8H9J0",
+  "digest": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "ref_scope": "refs/pull/42/merge",
+  "status": "COMMITTED",
+  "size_bytes": 5
+}
+```
+
+- Returns `404 NOT_FOUND` if no reservation exists for `(tenant_id, repo_id, claims.ref_scope, digest)`.
+
+#### 6.5.4 `GET /v1/cache/cas/blobs/{digest}` (`GetCASBlobDownloadURL`)
+
+Resolves a `COMMITTED` CAS blob across `AllowedCacheReadScopes(claims)` (nearest scope wins; untrusted PR entries excluded for `protected`/`gate` pools), updates `last_accessed_at`, and mints a short-lived direct presigned `GET` URL (`TTL <= 120s`).
+
+```http
+GET /v1/cache/cas/blobs/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824 HTTP/1.1
+Host: cache.stravin.internal
+Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "digest": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  "size_bytes": 5,
+  "ref_scope": "refs/heads/main",
+  "download_url": "https://s3.us-west-2.amazonaws.com/stravin-run-cache/...",
+  "url_expires_at": "2026-12-07T14:02:00Z"
+}
+```
+
+- Returns `404 NOT_FOUND` if the digest is missing or filtered out by pool isolation.
+
+#### 6.5.5 `GET /v1/cache/cas/actions/{action_digest}` (`GetCASActionResult`)
+
+Looks up a cached build action result across `AllowedCacheReadScopes(claims)` (nearest scope wins; untrusted PR entries excluded for `protected`/`gate` pools) and updates `last_accessed_at`.
+
+```http
+GET /v1/cache/cas/actions/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 HTTP/1.1
+Host: cache.stravin.internal
+Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>
+```
+
+Response (`200 OK`):
+
+```json
+{
+  "action_id": "casa_01JDF9M2B3C4D5E6F7G8H9J0K1",
+  "tenant_id": "acme",
+  "repo_id": "monorepo",
+  "ref_scope": "refs/heads/main",
+  "runner_pool": "standard",
+  "action_digest": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "command_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+  "input_root_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+  "platform_hash": "linux-amd64-go1.26",
+  "output_files": [
+    {
+      "path": "bin/app",
+      "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "size_bytes": 1048576,
+      "is_executable": true
+    }
+  ],
+  "stdout_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+  "stderr_digest": "",
+  "exit_code": 0,
+  "last_accessed_at": "2026-12-07T14:00:00Z",
+  "created_at": "2026-12-07T13:55:00Z",
+  "updated_at": "2026-12-07T13:55:00Z"
+}
+```
+
+- Returns `404 NOT_FOUND` if the action digest is missing or filtered out by pool isolation.
+
+#### 6.5.6 `PUT /v1/cache/cas/actions/{action_digest}` (`PutCASActionResult`)
+
+Upserts an action-result mapping in the caller's own `ref_scope` (`id: "casa_<ulid>"`). All required digests (`action_digest`, `command_digest`, `input_root_digest`, each `output_files[].digest`) and optional digests (`stdout_digest`, `stderr_digest`) are validated as canonical SHA-256 hex strings; `output_files` paths are validated against traversal and capped at `1024` entries.
+
+```http
+PUT /v1/cache/cas/actions/9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08 HTTP/1.1
+Host: cache.stravin.internal
+Authorization: Bearer <STRAVIN_RUNTIME_TOKEN>
+Content-Type: application/json
+
+{
+  "command_digest": "1111111111111111111111111111111111111111111111111111111111111111",
+  "input_root_digest": "2222222222222222222222222222222222222222222222222222222222222222",
+  "platform_hash": "linux-amd64-go1.26",
+  "output_files": [
+    {
+      "path": "bin/app",
+      "digest": "3333333333333333333333333333333333333333333333333333333333333333",
+      "size_bytes": 1048576,
+      "is_executable": true
+    }
+  ],
+  "stdout_digest": "4444444444444444444444444444444444444444444444444444444444444444",
+  "exit_code": 0
+}
+```
+
+- **Success (`200 OK`):** Returns the persisted `CASActionResult` JSON object (same shape as `GET /v1/cache/cas/actions/{action_digest}`).
+
+#### 6.5.7 CAS Geo-Ready Metadata & Asynchronous LRU Eviction
+
+- **PostgreSQL Tables (`migrations/run/0006_cas_build_cache.sql`):**
+    - `run.cas_blobs`: Composite primary key `(tenant_id, id)` (`casb_<ulid>`), unique index `idx_cas_blobs_tenant_scope_digest` on `(tenant_id, repo_id, ref_scope, digest)`, and LRU index `idx_cas_blobs_tenant_repo_lru` on `(tenant_id, repo_id, last_accessed_at)`.
+    - `run.cas_action_results`: Composite primary key `(tenant_id, id)` (`casa_<ulid>`), unique index `idx_cas_action_results_tenant_scope_digest` on `(tenant_id, repo_id, ref_scope, action_digest)`, LRU index `idx_cas_action_results_tenant_repo_lru` on `(tenant_id, repo_id, last_accessed_at)`, and `output_files_json JSONB`.
+- **Bounded Async LRU Eviction:**
+    - The per-repository CAS blob quota defaults to the repository cache quota (`10 GiB`) and can be configured independently (`WithCASQuotaBytes`).
+    - On `CommitCASBlob`, `stravin-run` schedules a non-blocking background LRU sweep bounded by a semaphore (`concurrency = 4`, `30s` timeout per sweep; duplicate concurrent sweeps are skipped).
+    - When total `COMMITTED` CAS blob bytes for `(tenant_id, repo_id)` exceed the quota, `stravin-run` orders rows by `(last_accessed_at ASC, id ASC)`, evicts the least-recently-used blobs until total bytes drop to `<= 90%` of the quota, batch-deletes their metadata rows (`DELETE FROM run.cas_blobs WHERE tenant_id = $1 AND id = ANY($2)`), and deletes the backing objects from blob storage.
 
 ## 7. Archive Format & Extraction Safety
 
