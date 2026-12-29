@@ -781,5 +781,6 @@ All `/v1/artifacts` and `/v1/cache` endpoints return the platform error envelope
 - [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md) — Job-lease protocol, heartbeat token refresh, `< 200 ms` cancel, and runner-pool isolation.
 - [ADR-0005: Declarative YAML Workflow Execution, First-Party Action Repositories, and Runner Runtime](../adr/0005-workflow-execution-and-runner-runtime.md) — `stravin-runner local` parity, `STRAVIN_STATE` / `STRAVIN_OUTPUT`, `stravin-actions/*`, and third-party microVM endpoint overrides.
 - [Core ⟷ Run Interface](core-run.md) — `stravin-actions/checkout` and `commit_oid`-pinned `git:read` tokens.
+- [Checkout Acceleration & Lazy-Blob Virtual Filesystem](../core/checkout-acceleration.md) — Tenant-scoped blob hydration and optional `/v1/cache/cas/*` read-through proxying for opt-in VFS checkouts ([ADR-0008](../adr/0008-checkout-acceleration-and-lazy-blob-vfs.md)).
 - [Run ⟷ Gate Interface](run-gate.md) — Merge-queue `gate` pool isolation and fast cancellation.
 - [Full-Stack Build Waves](../roadmap/full-stack-waves.md) — Geo-Ready PostgreSQL schema guardrails and Wave 3 `stravin-run` deliverables.

@@ -15,6 +15,7 @@ nav = [
     { "Storage: S3 & DynamoDB" = "core/storage.md" },
     { "Multi-Region HA & CAP/PACELC" = "core/ha-consistency.md" },
     { "Performance & Compaction" = "core/performance.md" },
+    { "Checkout Acceleration & Lazy-Blob VFS" = "core/checkout-acceleration.md" },
     { "Server-Side Wasm Hooks" = "core/hooks.md" },
     { "Isolation & Multi-Tenancy" = "core/isolation-multitenancy.md" },
   ] },
@@ -56,6 +57,7 @@ nav = [
     { "ADR-0005: Workflow Execution & Runner Runtime" = "adr/0005-workflow-execution-and-runner-runtime.md" },
     { "ADR-0006: Nested Orgs & Team Overlays" = "adr/0006-nested-orgs-and-team-overlays.md" },
     { "ADR-0007: PR Approvals, Rulesets & Audit" = "adr/0007-pr-approvals-rulesets-bypasses-and-audit.md" },
+    { "ADR-0008: Checkout Acceleration & Lazy-Blob VFS" = "adr/0008-checkout-acceleration-and-lazy-blob-vfs.md" },
   ] },
   { "Roadmap" = [
     { "Full-Stack Build Waves" = "roadmap/full-stack-waves.md" },

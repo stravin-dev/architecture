@@ -20,7 +20,7 @@ Before projecting cloud-scale ceilings, the following performance optimizations 
 !!! note "Theoretical Targets — Not Yet Benchmarked in Production AWS"
     The 5,000–32,000 pushes/sec figures, AWS DynamoDB/S3 quota math, and DynamoDB Streams manifest aggregator below are **planned architectural targets** derived from AWS service limits. They have **not yet been benchmarked on live AWS infrastructure**.
 
-With a sharded S3 prefix and shard-distributed Go writers, Stravin Core's target architecture is designed to reach **~6,666 multi-branch pushes/sec** on default DynamoDB quotas and **16,000–32,000 pushes/sec** theoretically with raised quotas—targeting **5,000–10,000 pushes/sec** (tens of thousands of commits/sec) in production AWS on a single repository before compaction and cross-region replication bandwidth become the dominant engineering limits. This targets the same tier as GitHub's Project Rubicon internal benchmarks (7,200 pushes/sec across 5,000 concurrent agents) and well beyond single-manifest S3 designs (~120–300 pushes/sec).
+With a sharded S3 prefix and shard-distributed Go writers, Stravin Core's target architecture is designed to reach **~6,666 multi-branch pushes/sec** on default DynamoDB quotas and **16,000–32,000 pushes/sec** theoretically with raised quotas—targeting **5,000–10,000 pushes/sec** (tens of thousands of commits/sec) in production AWS on a single repository before compaction and cross-region replication bandwidth become the dominant engineering limits. This targets hyperscale multi-agent push workloads (thousands of pushes/sec across thousands of concurrent agents) and well beyond single-manifest S3 designs (~120–300 pushes/sec).
 
 ## Workload Regimes & Theoretical Ceilings
 
@@ -124,6 +124,7 @@ At multi-gigabyte-per-second rates, VPC S3 endpoint throughput and S3 CRR replic
 ## Related Documents
 
 - [Storage Layer: S3 & DynamoDB](storage.md) — Sharded S3 prefixes and DynamoDB partition keys.
+- [Checkout Acceleration & Lazy-Blob Virtual Filesystem](checkout-acceleration.md) — Four-tier read/checkout acceleration (`filter=blob:none` pack caching, `bundle-uri` offload, packfile-free snapshots, and opt-in lazy-blob VFS; [ADR-0008](../adr/0008-checkout-acceleration-and-lazy-blob-vfs.md)).
 - [Service Scaling](../operations/scaling.md) — Horizontal and vertical scaling playbooks and telemetry triggers for each Stravin Go daemon.
 - [Server-Side Hooks](hooks.md) — Keeping push throughput intact while executing synchronous hooks.
 - [Sandboxed Execution & Multi-Tenancy](isolation-multitenancy.md) — Multi-tenancy performance delta by layer.

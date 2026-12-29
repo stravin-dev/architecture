@@ -69,7 +69,7 @@ sequenceDiagram
 CI fan-out (e.g., 50 matrix jobs cloning the same `commit_oid` simultaneously) is specifically optimized by `stravin-edge`'s two-tier pack response cache (`internal/edge/pack_cache.go`, `pack_cache_valkey.go`, `pack_cache_s3.go`):
 
 - **Protocol Requirement:** Runners MUST send `Git-Protocol: version=2` and use canonical deterministic fetch arguments (`git fetch --depth=1 --no-tags origin <commit_oid>` or full clone without `have` lines) so `edge.IsCacheableV2FullCloneFetch` matches.
-- **Cache Key Determinism:** `SHA-256(repo_key || 0x00 || git_protocol || 0x00 || request_bytes)`. Identical matrix runner requests coalesce via `PackCacheCoordinator` singleflight, serve from Valkey (`<= 8 MiB`) or S3 spillover (`pack-cache/v1/{key[0:2]}/{key}.bin`, `<= 64 MiB`), and expire after `DefaultPackCacheTTL` (5 minutes).
+- **Cache Key Determinism:** `SHA-256(repo_key || 0x00 || git_protocol || 0x00 || request_bytes)` (evolving to canonicalized Protocol v2 fetch keys stripping non-semantic `agent=` / `session-id=` lines so `--depth=1 --filter=blob:none` monorepo fan-out hits the `<= 8 MiB` Valkey tier; see [ADR-0008](../adr/0008-checkout-acceleration-and-lazy-blob-vfs.md) and [Checkout Acceleration & Lazy-Blob VFS](../core/checkout-acceleration.md)). Identical matrix runner requests coalesce via `PackCacheCoordinator` singleflight, serve from Valkey (`<= 8 MiB`) or S3 spillover (`pack-cache/v1/{key[0:2]}/{key}.bin`, `<= 64 MiB`), and expire after `DefaultPackCacheTTL` (5 minutes).
 - **Exact-OID Fetch:** Runners SHOULD fetch by exact `commit_oid` (not mutable branch name) to guarantee every matrix shard builds the exact same commit even if the branch advances mid-run.
 
 ### 4.2 Precomputed Bundle URI Bootstrap — *Proposed Core Extension (vNext)*
@@ -164,3 +164,5 @@ Response (`200 OK`):
 
 - [ADR-0002: External Runner Seam, State-Machine Ownership, and OIDC App Authentication](../adr/0002-external-runner-seam-and-oidc-auth.md)
 - [ADR-0005: Declarative YAML Workflow Execution, First-Party Action Repositories, and Runner Runtime](../adr/0005-workflow-execution-and-runner-runtime.md)
+- [ADR-0008: Four-Tier Checkout Acceleration and Opt-In Lazy-Blob Virtual Filesystem](../adr/0008-checkout-acceleration-and-lazy-blob-vfs.md)
+- [Checkout Acceleration & Lazy-Blob Virtual Filesystem](../core/checkout-acceleration.md)
